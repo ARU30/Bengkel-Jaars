@@ -56,6 +56,8 @@ let state = {
     selectedFilterYear: new Date().getFullYear(),
     deletedTransactionIds: JSON.parse(localStorage.getItem('bengkel_deleted_tx_ids') || '[]'),
     deletedCatalogIds: JSON.parse(localStorage.getItem('bengkel_deleted_catalog_ids') || '[]'),
+    deletedServiceIds: JSON.parse(localStorage.getItem('bengkel_deleted_service_ids') || '[]'),
+    servicesResetAt: Number(localStorage.getItem('bengkel_services_reset_at') || 0),
     
     // Program Loyalitas Cuci Kendaraan (Cuci 7x Gratis 1x)
     freeWashVouchers: JSON.parse(localStorage.getItem('bengkel_free_wash_vouchers') || '[]'),
@@ -145,8 +147,14 @@ function loadData() {
         const savedCategories = localStorage.getItem('bengkel_categories');
         state.categories = savedCategories ? JSON.parse(savedCategories) : [ ...DEFAULT_CATEGORIES ];
 
+        const savedDeletedServices = localStorage.getItem('bengkel_deleted_service_ids');
+        state.deletedServiceIds = savedDeletedServices ? JSON.parse(savedDeletedServices) : [];
+        state.servicesResetAt = Number(localStorage.getItem('bengkel_services_reset_at') || 0);
+        const svcDelSet = new Set(state.deletedServiceIds || []);
+
         const savedServices = localStorage.getItem('bengkel_services');
-        state.services = savedServices ? JSON.parse(savedServices) : [ ...DEFAULT_SERVICES ];
+        const rawServices = savedServices ? JSON.parse(savedServices) : [ ...DEFAULT_SERVICES ];
+        state.services = Array.isArray(rawServices) ? rawServices.filter(s => s && s.id && !svcDelSet.has(s.id)) : [ ...DEFAULT_SERVICES ];
 
         const savedDeleted = localStorage.getItem('bengkel_deleted_tx_ids');
         state.deletedTransactionIds = savedDeleted ? JSON.parse(savedDeleted) : [];
@@ -238,13 +246,28 @@ function loadData() {
         state.freeWashVouchers = [];
         state.loyaltyClearedVehicles = [];
         state.deletedCatalogIds = [];
+        state.deletedServiceIds = [];
+        state.servicesResetAt = 0;
     }
 }
 
 // Saluran sinkronisasi antar-tab lokal (BroadcastChannel)
 const syncChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('jaars_bengkel_sync') : null;
 
+// Pelacak mutasi lokal & antrean sinkronisasi agar upload cepat dan tidak pernah tertimpa GET lama
+let localMutationVersion = 0;
+let lastLocalMutationAt = 0;
+let isSyncUploading = false;
+let queuedSyncUpload = null;
+let hasPendingCloudSync = false;
+
+function markLocalMutation() {
+    localMutationVersion += 1;
+    lastLocalMutationAt = Date.now();
+}
+
 function saveProfile() {
+    markLocalMutation();
     localStorage.setItem('bengkel_profile', JSON.stringify(state.profile));
     if (syncChannel) {
         try {
@@ -254,20 +277,36 @@ function saveProfile() {
     triggerAutoSyncToCloud('Profil Bengkel');
 }
 
-function saveServices() {
+function saveServices(options = {}) {
+    markLocalMutation();
+    const svcDelSet = new Set(state.deletedServiceIds || []);
+    state.services = (state.services || []).filter(s => s && s.id && !svcDelSet.has(s.id));
     localStorage.setItem('bengkel_services', JSON.stringify(state.services));
+    localStorage.setItem('bengkel_deleted_service_ids', JSON.stringify(state.deletedServiceIds || []));
+    localStorage.setItem('bengkel_services_reset_at', String(state.servicesResetAt || 0));
+
     if (syncChannel) {
         try {
             syncChannel.postMessage({ type: 'SERVICES_UPDATED', timestamp: Date.now() });
         } catch (e) {}
     }
-    triggerAutoSyncToCloud('Tarif Layanan');
+
+    const label = options.label || 'Tarif Layanan';
+    const extraPayload = options.resetServices ? { resetServices: true } : {};
+    if (options.immediate) {
+        // Langsung unggah tanpa tunggu debounce agar tambah/edit/hapus layanan langsung tersimpan di cloud
+        syncToCloud(label, extraPayload);
+    } else {
+        triggerAutoSyncToCloud(label, extraPayload);
+    }
 }
 
 function saveCatalog() {
+    markLocalMutation();
     const catDelSet = new Set(state.deletedCatalogIds || []);
     state.catalog = (state.catalog || []).filter(p => p && p.id && !catDelSet.has(p.id));
     localStorage.setItem('bengkel_catalog', JSON.stringify(state.catalog));
+    localStorage.setItem('bengkel_deleted_catalog_ids', JSON.stringify(state.deletedCatalogIds || []));
     if (syncChannel) {
         try {
             syncChannel.postMessage({ type: 'CATALOG_UPDATED', timestamp: Date.now() });
@@ -277,6 +316,7 @@ function saveCatalog() {
 }
 
 function saveTransactions(options = {}) {
+    markLocalMutation();
     const delSet = new Set(state.deletedTransactionIds || []);
     state.transactions = (state.transactions || []).filter(tx => !isSeedTransaction(tx) && !delSet.has(tx.id) && !delSet.has(tx.invoiceNo));
     localStorage.setItem('bengkel_transactions', JSON.stringify(state.transactions));
@@ -457,14 +497,51 @@ function mergeCatalogClient(localList, incomingList, deletedIds = []) {
     return { changed, catalog: Array.from(map.values()) };
 }
 
+function mergeServicesClient(localList, incomingList, deletedIds = []) {
+    const deletedSet = new Set([
+        ...(state.deletedServiceIds || []),
+        ...(deletedIds || [])
+    ]);
+
+    const map = new Map();
+    (localList || []).forEach(item => {
+        if (!item || !item.id || deletedSet.has(item.id)) return;
+        map.set(item.id, item);
+    });
+
+    let changed = false;
+    (incomingList || []).forEach(inItem => {
+        if (!inItem || !inItem.id || deletedSet.has(inItem.id)) return;
+        const existing = map.get(inItem.id);
+        if (!existing) {
+            map.set(inItem.id, inItem);
+            changed = true;
+        } else {
+            const inTime = Number(inItem.updatedAt || 0);
+            const exTime = Number(existing.updatedAt || 0);
+            if (inTime >= exTime && JSON.stringify(existing) !== JSON.stringify(inItem)) {
+                map.set(inItem.id, { ...existing, ...inItem });
+                changed = true;
+            }
+        }
+    });
+
+    if ((localList || []).length !== map.size) {
+        changed = true;
+    }
+
+    return { changed, services: Array.from(map.values()) };
+}
+
 // --- CLOUD SYNC & MULTI-DEVICE SYNCHRONIZATION (VERCEL) ---
 let autoSyncDebounceTimer = null;
 function triggerAutoSyncToCloud(label = 'Perubahan data', extraPayload = {}) {
     if (!state.autoSyncEnabled) return;
     if (autoSyncDebounceTimer) clearTimeout(autoSyncDebounceTimer);
     autoSyncDebounceTimer = setTimeout(() => {
+        autoSyncDebounceTimer = null;
         syncToCloud(label, extraPayload);
-    }, 800);
+    }, 250);
 }
 
 function checkUrlSyncPayload() {
@@ -483,8 +560,13 @@ function checkUrlSyncPayload() {
                 state.profile = { ...DEFAULT_PROFILE, ...data.profile };
                 localStorage.setItem('bengkel_profile', JSON.stringify(state.profile));
             }
+            if (Array.isArray(data.deletedServiceIds)) {
+                state.deletedServiceIds = Array.from(new Set(data.deletedServiceIds));
+                localStorage.setItem('bengkel_deleted_service_ids', JSON.stringify(state.deletedServiceIds));
+            }
             if (Array.isArray(data.services) && data.services.length > 0) {
-                state.services = data.services;
+                const svcDelSet = new Set(state.deletedServiceIds || []);
+                state.services = data.services.filter(s => s && s.id && !svcDelSet.has(s.id));
                 localStorage.setItem('bengkel_services', JSON.stringify(state.services));
             }
             if (Array.isArray(data.catalog) && data.catalog.length > 0) {
@@ -522,6 +604,12 @@ function checkUrlSyncPayload() {
 }
 
 async function syncFromCloud(silent = false) {
+    // Jangan timpa perubahan lokal yang sedang menunggu / sedang diunggah ke Cloud!
+    if (silent && (isSyncUploading || autoSyncDebounceTimer || queuedSyncUpload || (Date.now() - lastLocalMutationAt < 1500))) {
+        return false;
+    }
+
+    const startMutationVersion = localMutationVersion;
     updateCloudSyncIndicator('syncing', 'Menyinkronkan data...');
 
     let cloudData = null;
@@ -562,6 +650,11 @@ async function syncFromCloud(silent = false) {
         }
     }
 
+    // Jika ada perubahan lokal baru saat GET sedang berlangsung, abaikan hasil GET yang sudah basi!
+    if (localMutationVersion !== startMutationVersion || isSyncUploading) {
+        return false;
+    }
+
     if (cloudData) {
         let changed = false;
         let newTransactionsCount = 0;
@@ -571,10 +664,44 @@ async function syncFromCloud(silent = false) {
             localStorage.setItem('bengkel_profile', JSON.stringify(state.profile));
             changed = true;
         }
-        if (Array.isArray(cloudData.services) && cloudData.services.length > 0) {
-            state.services = cloudData.services;
+
+        // Sinkronisasi Reset & Penghapusan Tarif Layanan (Tombstone)
+        const cloudResetAt = Number(cloudData.servicesResetAt || 0);
+        if (cloudResetAt > Number(state.servicesResetAt || 0) && Array.isArray(cloudData.services)) {
+            state.servicesResetAt = cloudResetAt;
+            state.deletedServiceIds = Array.isArray(cloudData.deletedServiceIds) ? cloudData.deletedServiceIds : [];
+            const resetDelSet = new Set(state.deletedServiceIds);
+            state.services = cloudData.services.filter(s => s && s.id && !resetDelSet.has(s.id));
+            localStorage.setItem('bengkel_services_reset_at', String(state.servicesResetAt));
+            localStorage.setItem('bengkel_deleted_service_ids', JSON.stringify(state.deletedServiceIds));
             localStorage.setItem('bengkel_services', JSON.stringify(state.services));
             changed = true;
+        } else {
+            if (Array.isArray(cloudData.deletedServiceIds)) {
+                const currentDeletedSvc = new Set(state.deletedServiceIds || []);
+                let svcDelChanged = false;
+                cloudData.deletedServiceIds.forEach(id => {
+                    if (id && !currentDeletedSvc.has(id)) {
+                        currentDeletedSvc.add(id);
+                        svcDelChanged = true;
+                    }
+                });
+                if (svcDelChanged) {
+                    state.deletedServiceIds = Array.from(currentDeletedSvc);
+                    localStorage.setItem('bengkel_deleted_service_ids', JSON.stringify(state.deletedServiceIds));
+                    changed = true;
+                }
+            }
+
+            // Sinkronisasi Tarif Layanan (Smart Multi-Device Merge)
+            if (Array.isArray(cloudData.services)) {
+                const mergeSvcResult = mergeServicesClient(state.services || [], cloudData.services, state.deletedServiceIds);
+                if (mergeSvcResult.changed) {
+                    state.services = mergeSvcResult.services;
+                    localStorage.setItem('bengkel_services', JSON.stringify(state.services));
+                    changed = true;
+                }
+            }
         }
         // Sinkronisasi Penghapusan Produk Katalog (Tombstone)
         if (Array.isArray(cloudData.deletedCatalogIds)) {
@@ -680,6 +807,9 @@ async function syncFromCloud(silent = false) {
         localStorage.setItem('bengkel_last_sync_time', String(state.lastSyncTime));
 
         if (changed) {
+            if (typeof renderPricesTable === 'function') renderPricesTable();
+            if (typeof renderCatalog === 'function') renderCatalog();
+            if (typeof renderCatalogCategories === 'function') renderCatalogCategories();
             if (typeof renderDailySummary === 'function') renderDailySummary();
             if (typeof renderPaidServicesSummary === 'function') renderPaidServicesSummary();
             if (typeof renderHistory === 'function') renderHistory();
@@ -712,17 +842,36 @@ async function syncFromCloud(silent = false) {
 }
 
 async function syncToCloud(triggerLabel = 'Konfigurasi', extraPayload = {}) {
-    updateCloudSyncIndicator('syncing', 'Mengunggah ke Cloud...');
+    if (autoSyncDebounceTimer) {
+        clearTimeout(autoSyncDebounceTimer);
+        autoSyncDebounceTimer = null;
+    }
+
+    // Antrekan jika unggahan sebelumnya masih berjalan agar tidak ada edit/hapus yang hilang
+    if (isSyncUploading) {
+        queuedSyncUpload = {
+            label: triggerLabel,
+            extraPayload: { ...(queuedSyncUpload?.extraPayload || {}), ...(extraPayload || {}) }
+        };
+        return false;
+    }
+
+    isSyncUploading = true;
+    const uploadMutationVersion = localMutationVersion;
+    updateCloudSyncIndicator('syncing', 'Menyimpan ke Cloud...');
 
     const delSet = new Set(state.deletedTransactionIds || []);
     const catDelSet = new Set(state.deletedCatalogIds || []);
+    const svcDelSet = new Set(state.deletedServiceIds || []);
     const defaultStaff = getDefaultStaffCredentials();
     const payload = {
         updatedAt: Date.now(),
         updatedBy: isFullAdmin() ? (state.profile?.name || 'Admin JAARS') : (isStaffUser() ? 'Staf Kasir JAARS' : 'Pengguna / Pelanggan'),
         isAdmin: isFullAdmin(),
         profile: state.profile,
-        services: state.services,
+        services: (state.services || []).filter(s => s && s.id && !svcDelSet.has(s.id)),
+        deletedServiceIds: state.deletedServiceIds || [],
+        servicesResetAt: state.servicesResetAt || 0,
         catalog: (state.catalog || []).filter(p => p && p.id && !catDelSet.has(p.id)),
         deletedCatalogIds: state.deletedCatalogIds || [],
         // Filter seed/contoh transaksi bawaan dan transaksi yang sudah dihapus agar TIDAK ikut diunggah ke cloud
@@ -740,82 +889,196 @@ async function syncToCloud(triggerLabel = 'Konfigurasi', extraPayload = {}) {
     let saved = false;
     let target = '';
 
-    // 1. Simpan ke /api/sync (Vercel Serverless)
     try {
-        const res = await fetch('/api/sync', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-        });
-        if (res.ok) {
-            const json = await res.json();
-            if (json && json.success) {
-                saved = true;
-                target = (json.savedIn || []).join(', ') || 'Vercel KV';
-                if (json.data && Array.isArray(json.data.deletedTransactionIds)) {
-                    const mergedDel = Array.from(new Set([...(state.deletedTransactionIds || []), ...json.data.deletedTransactionIds]));
-                    if (mergedDel.length !== (state.deletedTransactionIds || []).length) {
-                        state.deletedTransactionIds = mergedDel;
-                        localStorage.setItem('bengkel_deleted_tx_ids', JSON.stringify(state.deletedTransactionIds));
-                    }
-                }
-                if (json.data && Array.isArray(json.data.deletedCatalogIds)) {
-                    const mergedDelCat = Array.from(new Set([...(state.deletedCatalogIds || []), ...json.data.deletedCatalogIds]));
-                    if (mergedDelCat.length !== (state.deletedCatalogIds || []).length) {
-                        state.deletedCatalogIds = mergedDelCat;
-                        localStorage.setItem('bengkel_deleted_catalog_ids', JSON.stringify(state.deletedCatalogIds));
-                    }
-                }
-                if (json.data && Array.isArray(json.data.catalog)) {
-                    const mergeCatRes = mergeCatalogClient(state.catalog || [], json.data.catalog, state.deletedCatalogIds);
-                    if (mergeCatRes.changed) {
-                        state.catalog = mergeCatRes.catalog;
-                        localStorage.setItem('bengkel_catalog', JSON.stringify(state.catalog));
-                        if (typeof renderCatalogPanel === 'function') renderCatalogPanel();
-                        if (typeof renderCatalogProducts === 'function') renderCatalogProducts();
-                        if (typeof renderCatalogFilterBrands === 'function') renderCatalogFilterBrands();
-                    }
-                }
-            }
-        }
-    } catch (e) {
-        // Endpoint tidak tersedia / offline
-    }
-
-    // 2. Simpan ke Custom Cloud Database jika dikonfigurasi
-    if (state.cloudSyncUrl) {
+        // 1. Simpan ke /api/sync (Vercel Serverless)
         try {
-            const cleanUrl = state.cloudSyncUrl.endsWith('.json') ? state.cloudSyncUrl : `${state.cloudSyncUrl.replace(/\/+$/, '')}/bengkel_sync.json`;
-            const res = await fetch(cleanUrl, {
-                method: 'PUT',
+            const res = await fetch('/api/sync', {
+                method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
             });
             if (res.ok) {
-                saved = true;
-                target = target ? `${target} & Cloud DB` : 'Cloud DB (Firebase/REST)';
+                const json = await res.json();
+                if (json && json.success) {
+                    saved = true;
+                    target = (json.savedIn || []).join(', ') || 'Vercel KV';
+                    // Hanya gabungkan balasan server jika belum ada mutasi lokal baru selama POST berjalan
+                    if (localMutationVersion === uploadMutationVersion && json.data) {
+                        if (Array.isArray(json.data.deletedTransactionIds)) {
+                            const mergedDel = Array.from(new Set([...(state.deletedTransactionIds || []), ...json.data.deletedTransactionIds]));
+                            if (mergedDel.length !== (state.deletedTransactionIds || []).length) {
+                                state.deletedTransactionIds = mergedDel;
+                                localStorage.setItem('bengkel_deleted_tx_ids', JSON.stringify(state.deletedTransactionIds));
+                            }
+                        }
+                        if (Array.isArray(json.data.deletedCatalogIds)) {
+                            const mergedDelCat = Array.from(new Set([...(state.deletedCatalogIds || []), ...json.data.deletedCatalogIds]));
+                            if (mergedDelCat.length !== (state.deletedCatalogIds || []).length) {
+                                state.deletedCatalogIds = mergedDelCat;
+                                localStorage.setItem('bengkel_deleted_catalog_ids', JSON.stringify(state.deletedCatalogIds));
+                            }
+                        }
+                        const serverResetAt = Number(json.data.servicesResetAt || 0);
+                        if (serverResetAt > Number(state.servicesResetAt || 0) && Array.isArray(json.data.services)) {
+                            state.servicesResetAt = serverResetAt;
+                            state.deletedServiceIds = Array.isArray(json.data.deletedServiceIds) ? json.data.deletedServiceIds : [];
+                            const resetDelSet = new Set(state.deletedServiceIds);
+                            state.services = json.data.services.filter(s => s && s.id && !resetDelSet.has(s.id));
+                            localStorage.setItem('bengkel_services_reset_at', String(state.servicesResetAt));
+                            localStorage.setItem('bengkel_deleted_service_ids', JSON.stringify(state.deletedServiceIds));
+                            localStorage.setItem('bengkel_services', JSON.stringify(state.services));
+                            if (typeof renderPricesTable === 'function') renderPricesTable();
+                            if (typeof renderCatalog === 'function') renderCatalog();
+                            if (typeof renderCatalogCategories === 'function') renderCatalogCategories();
+                        } else {
+                            if (Array.isArray(json.data.deletedServiceIds)) {
+                                if (payload.resetServices) {
+                                    state.deletedServiceIds = json.data.deletedServiceIds;
+                                    localStorage.setItem('bengkel_deleted_service_ids', JSON.stringify(state.deletedServiceIds));
+                                } else {
+                                    const mergedDelSvc = Array.from(new Set([...(state.deletedServiceIds || []), ...json.data.deletedServiceIds]));
+                                    if (mergedDelSvc.length !== (state.deletedServiceIds || []).length) {
+                                        state.deletedServiceIds = mergedDelSvc;
+                                        localStorage.setItem('bengkel_deleted_service_ids', JSON.stringify(state.deletedServiceIds));
+                                    }
+                                }
+                            }
+                            if (serverResetAt > 0) {
+                                state.servicesResetAt = serverResetAt;
+                                localStorage.setItem('bengkel_services_reset_at', String(state.servicesResetAt));
+                            }
+                            if (Array.isArray(json.data.services)) {
+                                const mergeSvcRes = mergeServicesClient(state.services || [], json.data.services, state.deletedServiceIds);
+                                if (mergeSvcRes.changed) {
+                                    state.services = mergeSvcRes.services;
+                                    localStorage.setItem('bengkel_services', JSON.stringify(state.services));
+                                    if (typeof renderPricesTable === 'function') renderPricesTable();
+                                    if (typeof renderCatalog === 'function') renderCatalog();
+                                    if (typeof renderCatalogCategories === 'function') renderCatalogCategories();
+                                }
+                            }
+                        }
+                        if (Array.isArray(json.data.catalog)) {
+                            const mergeCatRes = mergeCatalogClient(state.catalog || [], json.data.catalog, state.deletedCatalogIds);
+                            if (mergeCatRes.changed) {
+                                state.catalog = mergeCatRes.catalog;
+                                localStorage.setItem('bengkel_catalog', JSON.stringify(state.catalog));
+                                if (typeof renderCatalogPanel === 'function') renderCatalogPanel();
+                                if (typeof renderCatalogProducts === 'function') renderCatalogProducts();
+                                if (typeof renderCatalogFilterBrands === 'function') renderCatalogFilterBrands();
+                            }
+                        }
+                    }
+                }
             }
         } catch (e) {
-            console.warn('[Custom Cloud Save Error]:', e);
+            // Endpoint tidak tersedia / offline
+        }
+
+        // 2. Simpan ke Custom Cloud Database jika dikonfigurasi
+        if (state.cloudSyncUrl) {
+            try {
+                const cleanUrl = state.cloudSyncUrl.endsWith('.json') ? state.cloudSyncUrl : `${state.cloudSyncUrl.replace(/\/+$/, '')}/bengkel_sync.json`;
+                const res = await fetch(cleanUrl, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                if (res.ok) {
+                    saved = true;
+                    target = target ? `${target} & Cloud DB` : 'Cloud DB (Firebase/REST)';
+                }
+            } catch (e) {
+                console.warn('[Custom Cloud Save Error]:', e);
+            }
+        }
+
+        state.lastSyncTime = payload.updatedAt;
+        localStorage.setItem('bengkel_last_sync_time', String(state.lastSyncTime));
+
+        if (saved) {
+            hasPendingCloudSync = false;
+            updateCloudSyncIndicator('synced', `Tersinkron Cloud (${target})`);
+            renderCloudSyncModalDetails();
+            showToast(`☁️ ${triggerLabel} tersimpan & tersinkron ke Cloud!`);
+        } else {
+            hasPendingCloudSync = true;
+            updateCloudSyncIndicator('synced', 'Tersimpan Lokal (Menunggu Cloud)');
+            renderCloudSyncModalDetails();
+        }
+
+        if (syncChannel) {
+            try {
+                syncChannel.postMessage({ type: 'SYNC_EVENT', label: triggerLabel, timestamp: Date.now() });
+            } catch (e) {}
+        }
+    } finally {
+        isSyncUploading = false;
+        if (queuedSyncUpload) {
+            const next = queuedSyncUpload;
+            queuedSyncUpload = null;
+            syncToCloud(next.label, next.extraPayload);
         }
     }
+    return saved;
+}
 
-    state.lastSyncTime = payload.updatedAt;
-    localStorage.setItem('bengkel_last_sync_time', String(state.lastSyncTime));
+function reloadFromLocalStorageAndRender() {
+    try {
+        const savedProfile = localStorage.getItem('bengkel_profile');
+        if (savedProfile) {
+            state.profile = { ...DEFAULT_PROFILE, ...JSON.parse(savedProfile) };
+        }
+        const savedDeletedSvc = localStorage.getItem('bengkel_deleted_service_ids');
+        if (savedDeletedSvc) state.deletedServiceIds = JSON.parse(savedDeletedSvc);
+        const savedResetAt = localStorage.getItem('bengkel_services_reset_at');
+        if (savedResetAt) state.servicesResetAt = Number(savedResetAt) || 0;
+        const savedServices = localStorage.getItem('bengkel_services');
+        if (savedServices) {
+            const parsedSvc = JSON.parse(savedServices);
+            const svcDelSet = new Set(state.deletedServiceIds || []);
+            state.services = Array.isArray(parsedSvc) ? parsedSvc.filter(s => s && s.id && !svcDelSet.has(s.id)) : [];
+        }
+        const savedDeletedCat = localStorage.getItem('bengkel_deleted_catalog_ids');
+        if (savedDeletedCat) state.deletedCatalogIds = JSON.parse(savedDeletedCat);
+        const savedCatalog = localStorage.getItem('bengkel_catalog');
+        if (savedCatalog) {
+            const parsedCat = JSON.parse(savedCatalog);
+            const catDelSet = new Set(state.deletedCatalogIds || []);
+            state.catalog = Array.isArray(parsedCat) ? parsedCat.filter(p => p && p.id && !catDelSet.has(p.id)) : [];
+        }
+        const savedDeleted = localStorage.getItem('bengkel_deleted_tx_ids');
+        if (savedDeleted) {
+            state.deletedTransactionIds = JSON.parse(savedDeleted);
+        }
+        const savedTx = localStorage.getItem('bengkel_transactions');
+        if (savedTx) {
+            const parsed = JSON.parse(savedTx);
+            const delSet = new Set(state.deletedTransactionIds || []);
+            state.transactions = parsed.filter(tx => !isSeedTransaction(tx) && !delSet.has(tx.id) && !delSet.has(tx.invoiceNo));
+        }
+        const savedV = localStorage.getItem('bengkel_free_wash_vouchers');
+        if (savedV) state.freeWashVouchers = JSON.parse(savedV);
+        const savedCleared = localStorage.getItem('jaars_loyalty_cleared');
+        if (savedCleared) state.loyaltyClearedVehicles = JSON.parse(savedCleared);
 
-    if (saved) {
-        updateCloudSyncIndicator('synced', `Tersinkron Cloud (${target})`);
-        renderCloudSyncModalDetails();
-        showToast(`☁️ ${triggerLabel} berhasil disinkronkan ke Cloud Vercel!`);
-    } else {
-        updateCloudSyncIndicator('synced', 'Tersimpan di Perangkat Ini');
-        renderCloudSyncModalDetails();
-    }
-
-    if (syncChannel) {
-        try {
-            syncChannel.postMessage({ type: 'SYNC_EVENT', label: triggerLabel, timestamp: Date.now() });
-        } catch (e) {}
+        if (typeof renderPricesTable === 'function') renderPricesTable();
+        if (typeof renderCatalog === 'function') renderCatalog();
+        if (typeof renderCatalogCategories === 'function') renderCatalogCategories();
+        if (typeof renderDailySummary === 'function') renderDailySummary();
+        if (typeof renderPaidServicesSummary === 'function') renderPaidServicesSummary();
+        if (typeof renderHistory === 'function') renderHistory();
+        if (typeof updateAdminUI === 'function') updateAdminUI();
+        if (typeof updateLoyaltyBadgesAndCounts === 'function') updateLoyaltyBadgesAndCounts();
+        if (typeof renderShopStatus === 'function') renderShopStatus();
+        if (typeof renderWorkshopHeader === 'function') renderWorkshopHeader();
+        if (typeof renderInfoPanel === 'function') renderInfoPanel();
+        if (typeof renderProfileForm === 'function') renderProfileForm();
+        if (typeof renderCatalogPanel === 'function') renderCatalogPanel();
+        if (typeof renderCatalogProducts === 'function') renderCatalogProducts();
+        if (typeof renderCatalogFilterBrands === 'function') renderCatalogFilterBrands();
+    } catch (e) {
+        console.error('[Local Tab Sync Error]:', e);
     }
 }
 
@@ -823,82 +1086,65 @@ function initCloudSync() {
     updateCloudSyncIndicator('synced', 'Penyimpanan Lokal Aktif');
     renderCloudSyncModalDetails();
 
-    // Jalankan sinkronisasi awal di background
+    // Jalankan sinkronisasi awal cepat di background
     setTimeout(() => {
         syncFromCloud(true);
-    }, 400);
+    }, 250);
 
     // Sinkronisasi otomatis saat kasir kembali ke tab / membuka kembali HP
     window.addEventListener('focus', () => {
-        syncFromCloud(true);
+        if (hasPendingCloudSync) {
+            syncToCloud('Sinkronisasi Tertunda');
+        } else {
+            syncFromCloud(true);
+        }
     });
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden) {
+            if (hasPendingCloudSync) {
+                syncToCloud('Sinkronisasi Tertunda');
+            } else {
+                syncFromCloud(true);
+            }
+        }
+    });
+
+    // Otomatis unggah ulang perubahan lokal saat koneksi internet kembali online
+    window.addEventListener('online', () => {
+        if (hasPendingCloudSync) {
+            syncToCloud('Sinkronisasi Ulang Online');
+        } else {
             syncFromCloud(true);
         }
     });
 
-    // Cek berkala cepat setiap 8 detik jika halaman aktif
+    // Cek berkala cepat setiap 4 detik saat tab aktif (hemat bandwidth & 2x lebih responsif)
     setInterval(() => {
-        syncFromCloud(true);
-    }, 8000);
+        if (document.hidden) return;
+        if (hasPendingCloudSync) {
+            syncToCloud('Sinkronisasi Otomatis');
+        } else {
+            syncFromCloud(true);
+        }
+    }, 4000);
 
-    // Dengar pesan sinkronisasi antar-tab lokal
+    // Sinkronisasi instan antar-tab di perangkat yang sama (BroadcastChannel + Storage Event)
     if (syncChannel) {
         syncChannel.onmessage = (event) => {
             if (!event || !event.data) return;
             const msg = event.data;
             if (msg.type === 'TRANSACTIONS_UPDATED' || msg.type === 'TRANSACTION_DELETED' || msg.type === 'VOUCHERS_UPDATED' || msg.type === 'LOYALTY_CLEARED_UPDATED' || msg.type === 'PROFILE_UPDATED' || msg.type === 'SERVICES_UPDATED' || msg.type === 'CATALOG_UPDATED' || msg.type === 'SYNC_EVENT') {
-                try {
-                    const savedProfile = localStorage.getItem('bengkel_profile');
-                    if (savedProfile) {
-                        state.profile = { ...DEFAULT_PROFILE, ...JSON.parse(savedProfile) };
-                    }
-                    const savedServices = localStorage.getItem('bengkel_services');
-                    if (savedServices) {
-                        state.services = JSON.parse(savedServices);
-                    }
-                    const savedDeletedCat = localStorage.getItem('bengkel_deleted_catalog_ids');
-                    if (savedDeletedCat) state.deletedCatalogIds = JSON.parse(savedDeletedCat);
-                    const savedCatalog = localStorage.getItem('bengkel_catalog');
-                    if (savedCatalog) {
-                        const parsedCat = JSON.parse(savedCatalog);
-                        const catDelSet = new Set(state.deletedCatalogIds || []);
-                        state.catalog = Array.isArray(parsedCat) ? parsedCat.filter(p => p && p.id && !catDelSet.has(p.id)) : [];
-                    }
-                    const savedDeleted = localStorage.getItem('bengkel_deleted_tx_ids');
-                    if (savedDeleted) {
-                        state.deletedTransactionIds = JSON.parse(savedDeleted);
-                    }
-                    const savedTx = localStorage.getItem('bengkel_transactions');
-                    if (savedTx) {
-                        const parsed = JSON.parse(savedTx);
-                        const delSet = new Set(state.deletedTransactionIds || []);
-                        state.transactions = parsed.filter(tx => !isSeedTransaction(tx) && !delSet.has(tx.id) && !delSet.has(tx.invoiceNo));
-                    }
-                    const savedV = localStorage.getItem('bengkel_free_wash_vouchers');
-                    if (savedV) state.freeWashVouchers = JSON.parse(savedV);
-                    const savedCleared = localStorage.getItem('jaars_loyalty_cleared');
-                    if (savedCleared) state.loyaltyClearedVehicles = JSON.parse(savedCleared);
-                    
-                    if (typeof renderDailySummary === 'function') renderDailySummary();
-                    if (typeof renderPaidServicesSummary === 'function') renderPaidServicesSummary();
-                    if (typeof renderHistory === 'function') renderHistory();
-                    if (typeof updateAdminUI === 'function') updateAdminUI();
-                    if (typeof updateLoyaltyBadgesAndCounts === 'function') updateLoyaltyBadgesAndCounts();
-                    if (typeof renderShopStatus === 'function') renderShopStatus();
-                    if (typeof renderWorkshopHeader === 'function') renderWorkshopHeader();
-                    if (typeof renderInfoPanel === 'function') renderInfoPanel();
-                    if (typeof renderProfileForm === 'function') renderProfileForm();
-            if (typeof renderCatalogPanel === 'function') renderCatalogPanel();
-            if (typeof renderCatalogProducts === 'function') renderCatalogProducts();
-            if (typeof renderCatalogFilterBrands === 'function') renderCatalogFilterBrands();
-                } catch (e) {
-                    console.error('[BroadcastChannel Sync Error]:', e);
-                }
+                reloadFromLocalStorageAndRender();
             }
         };
     }
+
+    window.addEventListener('storage', (e) => {
+        if (!e || !e.key) return;
+        if (e.key.startsWith('bengkel_') || e.key === 'jaars_loyalty_cleared') {
+            reloadFromLocalStorageAndRender();
+        }
+    });
 }
 
 function generateSyncSharePayload() {
@@ -917,6 +1163,7 @@ function generateSyncSharePayload() {
         updatedAt: Date.now(),
         profile: state.profile,
         services: state.services,
+        deletedServiceIds: state.deletedServiceIds || [],
         catalog: lightweightCatalog,
         adminEmail: state.adminEmail || DEFAULT_ADMIN.email,
         adminPassword: state.adminPassword || DEFAULT_ADMIN.password,
@@ -1009,6 +1256,26 @@ function updateCloudSyncIndicator(status, text) {
         } else {
             btnSync.classList.add('hidden');
             btnSync.classList.remove('flex');
+        }
+    }
+
+    // Update indikator sinkronisasi langsung di panel Kelola Tarif
+    const pricesPill = document.getElementById('prices-sync-status-pill');
+    const pricesDot = document.getElementById('prices-sync-dot');
+    const pricesLabel = document.getElementById('prices-sync-label');
+    if (pricesPill && pricesDot && pricesLabel) {
+        if (status === 'syncing') {
+            pricesPill.className = 'px-2.5 py-1 rounded-full text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200 flex items-center gap-1.5';
+            pricesDot.className = 'w-2 h-2 rounded-full bg-blue-500 animate-ping';
+            pricesLabel.textContent = text || 'Menyimpan ke Cloud...';
+        } else if (status === 'error') {
+            pricesPill.className = 'px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200 flex items-center gap-1.5';
+            pricesDot.className = 'w-2 h-2 rounded-full bg-rose-500';
+            pricesLabel.textContent = text || 'Gagal Sinkron';
+        } else {
+            pricesPill.className = 'px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1.5';
+            pricesDot.className = 'w-2 h-2 rounded-full bg-emerald-500';
+            pricesLabel.textContent = text || 'Tersimpan & Tersinkron';
         }
     }
 }
@@ -3854,11 +4121,19 @@ function handleAddCustomItem(e) {
 function renderPricesTable() {
     const tbody = document.getElementById('master-prices-tbody');
     const searchVal = (document.getElementById('search-master-price')?.value || '').toLowerCase();
+    const countEl = document.getElementById('prices-service-count');
     if (!tbody) return;
 
-    let items = state.services.filter(s => {
+    const svcDelSet = new Set(state.deletedServiceIds || []);
+    const activeServices = (state.services || []).filter(s => s && s.id && !svcDelSet.has(s.id));
+
+    if (countEl) {
+        countEl.textContent = `${activeServices.length} layanan tersimpan`;
+    }
+
+    let items = activeServices.filter(s => {
         if (!searchVal) return true;
-        return s.name.toLowerCase().includes(searchVal) || (s.desc || '').toLowerCase().includes(searchVal);
+        return (s.name || '').toLowerCase().includes(searchVal) || (s.desc || '').toLowerCase().includes(searchVal);
     });
 
     if (items.length === 0) {
@@ -3875,21 +4150,22 @@ function renderPricesTable() {
     tbody.innerHTML = items.map((item, idx) => {
         const categoryObj = state.categories.find(c => c.id === item.categoryId);
         const categoryName = categoryObj ? categoryObj.name : item.categoryId;
+        const safeId = escapeHtml(item.id);
         
         return `
             <tr class="hover:bg-slate-50/80 transition-colors border-b border-slate-200">
                 <td class="px-4 py-3 text-xs text-slate-400 font-mono">${idx + 1}</td>
                 <td class="px-4 py-3">
-                    <div class="font-bold text-slate-800 text-sm">${item.name}</div>
-                    <div class="text-xs text-slate-400">${item.desc || '-'}</div>
+                    <div class="font-bold text-slate-800 text-sm">${escapeHtml(item.name)}</div>
+                    <div class="text-xs text-slate-400">${escapeHtml(item.desc || '-')}</div>
                 </td>
                 <td class="px-4 py-3">
                     <span class="text-xs px-2.5 py-1 rounded-full font-semibold bg-slate-100 text-slate-700">
-                        ${categoryName}
+                        ${escapeHtml(categoryName)}
                     </span>
                 </td>
                 <td class="px-4 py-3 text-xs text-slate-600 font-medium">
-                    ${item.unit || 'unit'}
+                    ${escapeHtml(item.unit || 'unit')}
                 </td>
                 <td class="px-4 py-3 text-sm font-bold text-slate-800">
                     ${item.applicable === 'mobil' ? '<span class="text-slate-300 font-normal">-</span>' : formatRupiah(item.priceMotor)}
@@ -3899,12 +4175,12 @@ function renderPricesTable() {
                 </td>
                 <td class="px-4 py-3 text-right">
                     <div class="flex items-center justify-end gap-1.5">
-                        <button onclick="editServiceMaster('${item.id}')"
-                            class="px-2.5 py-1 text-xs font-semibold text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors">
+                        <button onclick="editServiceMaster('${safeId}')"
+                            class="px-2.5 py-1 text-xs font-semibold text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer">
                             Edit
                         </button>
-                        <button onclick="deleteServiceMaster('${item.id}')"
-                            class="px-2.5 py-1 text-xs font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-lg transition-colors">
+                        <button onclick="deleteServiceMaster('${safeId}')"
+                            class="px-2.5 py-1 text-xs font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-lg transition-colors cursor-pointer">
                             Hapus
                         </button>
                     </div>
@@ -3915,6 +4191,10 @@ function renderPricesTable() {
 }
 
 window.openServiceModal = function(serviceId = null) {
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Kelola tarif khusus akun Admin penuh.');
+        return;
+    }
     const modal = document.getElementById('modal-service-master');
     const titleEl = document.getElementById('modal-service-title');
     const form = document.getElementById('form-service-master');
@@ -3940,22 +4220,37 @@ window.openServiceModal = function(serviceId = null) {
     }
 
     modal.classList.remove('hidden');
+    setTimeout(() => document.getElementById('service-form-name')?.focus(), 100);
 };
 
 window.editServiceMaster = function(serviceId) {
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Edit tarif khusus akun Admin penuh.');
+        return;
+    }
     openServiceModal(serviceId);
 };
 
 window.deleteServiceMaster = function(serviceId) {
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Hapus layanan khusus akun Admin penuh.');
+        return;
+    }
     const item = state.services.find(s => s.id === serviceId);
     if (!item) return;
 
     if (confirm(`Hapus layanan "${item.name}" dari daftar tarif master?`)) {
-        state.services = state.services.filter(s => s.id !== serviceId);
-        saveServices();
+        // Catat ID layanan yang dihapus (tombstone) agar tidak kembali muncul saat sinkronisasi Cloud
+        const delSet = new Set(state.deletedServiceIds || []);
+        delSet.add(serviceId);
+        state.deletedServiceIds = Array.from(delSet);
+        state.services = (state.services || []).filter(s => s.id !== serviceId);
+
+        saveServices({ immediate: true, label: `Hapus Layanan "${item.name}"` });
         renderPricesTable();
         renderCatalog();
-        showToast(`Layanan "${item.name}" berhasil dihapus.`);
+        renderCatalogCategories();
+        showToast(`🗑️ Layanan "${item.name}" berhasil dihapus & disinkronkan.`);
     }
 };
 
@@ -3965,14 +4260,15 @@ function handleSaveServiceMaster(e) {
         showToast('🔒 Akses ditolak: Kelola tarif khusus akun Admin penuh.');
         return;
     }
-    const id = document.getElementById('service-form-id').value;
+    const id = document.getElementById('service-form-id').value.trim();
     const name = document.getElementById('service-form-name').value.trim();
     const categoryId = document.getElementById('service-form-category').value;
     const unit = document.getElementById('service-form-unit').value.trim() || 'unit';
     const applicable = document.getElementById('service-form-applicable').value;
-    const priceMotor = Number(document.getElementById('service-form-price-motor').value) || 0;
-    const priceMobil = Number(document.getElementById('service-form-price-mobil').value) || 0;
+    const priceMotor = Math.max(0, Number(document.getElementById('service-form-price-motor').value) || 0);
+    const priceMobil = Math.max(0, Number(document.getElementById('service-form-price-mobil').value) || 0);
     const desc = document.getElementById('service-form-desc').value.trim();
+    const nowTs = Date.now();
 
     if (!name) {
         alert('Nama layanan/barang wajib diisi.');
@@ -3985,23 +4281,33 @@ function handleSaveServiceMaster(e) {
         if (idx > -1) {
             state.services[idx] = {
                 ...state.services[idx],
-                name, categoryId, unit, applicable, priceMotor, priceMobil, desc
+                name, categoryId, unit, applicable, priceMotor, priceMobil, desc,
+                updatedAt: nowTs
             };
+        } else {
+            state.services.push({
+                id, name, categoryId, unit, applicable, priceMotor, priceMobil, desc,
+                updatedAt: nowTs
+            });
         }
+        // Pastikan tidak tercatat sebagai terhapus
+        state.deletedServiceIds = (state.deletedServiceIds || []).filter(x => x !== id);
     } else {
         // Create new
         const newService = {
             id: generateId('srv'),
-            name, categoryId, unit, applicable, priceMotor, priceMobil, desc
+            name, categoryId, unit, applicable, priceMotor, priceMobil, desc,
+            updatedAt: nowTs
         };
         state.services.push(newService);
     }
 
-    saveServices();
+    saveServices({ immediate: true, label: id ? `Update Tarif "${name}"` : `Tambah Layanan "${name}"` });
     closeModal();
     renderPricesTable();
     renderCatalog();
-    showToast(`Tarif layanan "${name}" berhasil disimpan!`);
+    renderCatalogCategories();
+    showToast(`✅ Tarif layanan "${name}" berhasil disimpan!`);
 }
 
 function resetToDefaultPrices() {
@@ -4010,11 +4316,15 @@ function resetToDefaultPrices() {
         return;
     }
     if (confirm('PERINGATAN: Semua tarif akan dikembalikan ke daftar harga default awal. Lanjutkan?')) {
-        state.services = [ ...DEFAULT_SERVICES ];
-        saveServices();
+        const nowTs = Date.now();
+        state.deletedServiceIds = [];
+        state.servicesResetAt = nowTs;
+        state.services = DEFAULT_SERVICES.map(s => ({ ...s, updatedAt: nowTs }));
+        saveServices({ immediate: true, resetServices: true, label: 'Reset Tarif Default' });
         renderPricesTable();
         renderCatalog();
-        showToast('Tarif berhasil direset ke pengaturan default awal.');
+        renderCatalogCategories();
+        showToast('🔄 Tarif berhasil direset ke pengaturan default awal & disinkronkan.');
     }
 }
 
@@ -4028,7 +4338,9 @@ function exportDataJSON() {
         exportedAt: new Date().toISOString(),
         profile: state.profile,
         services: state.services,
+        deletedServiceIds: state.deletedServiceIds || [],
         catalog: state.catalog,
+        deletedCatalogIds: state.deletedCatalogIds || [],
         categories: state.categories,
         transactions: state.transactions,
         adminEmail: state.adminEmail,
@@ -4058,9 +4370,16 @@ function importDataJSON(e) {
     reader.onload = function(event) {
         try {
             const data = JSON.parse(event.target.result);
+            if (Array.isArray(data.deletedServiceIds)) {
+                state.deletedServiceIds = data.deletedServiceIds;
+                localStorage.setItem('bengkel_deleted_service_ids', JSON.stringify(state.deletedServiceIds));
+            } else if (data.services && Array.isArray(data.services)) {
+                state.deletedServiceIds = [];
+                localStorage.setItem('bengkel_deleted_service_ids', '[]');
+            }
             if (data.services && Array.isArray(data.services)) {
-                state.services = data.services;
-                saveServices();
+                state.services = data.services.map(s => ({ ...s, updatedAt: s.updatedAt || Date.now() }));
+                saveServices({ immediate: true, resetServices: true, label: 'Impor Tarif JSON' });
             }
             if (data.profile) {
                 state.profile = { ...DEFAULT_PROFILE, ...data.profile };
@@ -4838,6 +5157,7 @@ function isTransactionWashLoyaltyEligible(tx) {
 }
 
 function saveFreeWashVouchers() {
+    markLocalMutation();
     localStorage.setItem('bengkel_free_wash_vouchers', JSON.stringify(state.freeWashVouchers || []));
     if (typeof triggerAutoSyncToCloud === 'function') {
         triggerAutoSyncToCloud('Voucher Cuci Gratis');
@@ -4845,6 +5165,7 @@ function saveFreeWashVouchers() {
 }
 
 function saveLoyaltyClearedVehicles(options = { sync: true }) {
+    markLocalMutation();
     localStorage.setItem('jaars_loyalty_cleared', JSON.stringify(state.loyaltyClearedVehicles || []));
     if (syncChannel) {
         try {
@@ -8203,6 +8524,7 @@ window.deleteTransaction = function(txId) {
         return;
     }
     if (confirm('Hapus transaksi ini dari riwayat?')) {
+        markLocalMutation();
         const txToDelete = (state.transactions || []).find(t => t.id === txId || t.invoiceNo === txId);
         const deletedKeys = [txId];
         if (txToDelete) {

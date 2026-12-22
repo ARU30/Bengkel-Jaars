@@ -138,6 +138,36 @@ function mergeCatalog(existingList, incomingList, deletedIds = []) {
     return Array.from(map.values());
 }
 
+// Helper: Gabungkan daftar tarif layanan dari beberapa perangkat tanpa saling menimpa & hormati penghapusan (tombstone)
+function mergeServices(existingList, incomingList, deletedIds = []) {
+    const map = new Map();
+    const deletedSet = new Set(deletedIds || []);
+
+    (existingList || []).forEach(item => {
+        if (!item || !item.id || deletedSet.has(item.id)) return;
+        map.set(item.id, item);
+    });
+
+    (incomingList || []).forEach(item => {
+        if (!item || !item.id || deletedSet.has(item.id)) return;
+        const existing = map.get(item.id);
+        if (!existing) {
+            map.set(item.id, item);
+        } else {
+            const inTime = Number(item.updatedAt || 0);
+            const exTime = Number(existing.updatedAt || 0);
+            if (inTime >= exTime) {
+                map.set(item.id, {
+                    ...existing,
+                    ...item
+                });
+            }
+        }
+    });
+
+    return Array.from(map.values());
+}
+
 module.exports = async function handler(req, res) {
     // 1. CORS headers agar dapat diakses dari browser mana pun & domain vercel
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -266,6 +296,12 @@ module.exports = async function handler(req, res) {
                 data.catalog = data.catalog.filter(p => p && p.id && !deletedCatSet.has(p.id));
             }
 
+            // Bersihkan data tarif layanan dari layanan yang sudah dihapus
+            const deletedSvcSet = new Set(Array.isArray(data.deletedServiceIds) ? data.deletedServiceIds : []);
+            if (data && Array.isArray(data.services)) {
+                data.services = data.services.filter(s => s && s.id && !deletedSvcSet.has(s.id));
+            }
+
             return res.status(200).json({
                 success: true,
                 synced: true,
@@ -300,10 +336,12 @@ module.exports = async function handler(req, res) {
 
             // Penggabungan Katalog & Tarif Layanan:
             // Hanya Admin yang berhak memperbarui Master Data (Katalog, Tarif, Profil).
-            // Pelanggan/User biasa HANYA boleh mengirim transaksi (nota/booking) baru.
+            // Pelanggan/User biasa & Staf HANYA boleh mengirim transaksi (nota/booking) baru.
             let mergedCatalog = existingData.catalog || [];
             let allDeletedCatIds = existingData.deletedCatalogIds || [];
             let updatedServices = existingData.services || [];
+            let allDeletedSvcIds = Array.isArray(existingData.deletedServiceIds) ? existingData.deletedServiceIds : [];
+            let servicesResetAt = Number(existingData.servicesResetAt || 0);
             let updatedProfile = existingData.profile || {};
 
             if (isSenderAdmin || !existingData.catalog || existingData.catalog.length === 0) {
@@ -318,9 +356,35 @@ module.exports = async function handler(req, res) {
                 );
             }
 
-            if (isSenderAdmin || !existingData.services || existingData.services.length === 0) {
-                if (Array.isArray(payload.services) && payload.services.length > 0) {
+            const hasExistingServicesMaster = Array.isArray(existingData.services) &&
+                (existingData.services.length > 0 || (Array.isArray(existingData.deletedServiceIds) && existingData.deletedServiceIds.length > 0));
+
+            if (isSenderAdmin || !hasExistingServicesMaster) {
+                const incomingResetAt = Number(payload.servicesResetAt || 0);
+                if (isSenderAdmin && payload.resetServices === true && Array.isArray(payload.services)) {
+                    // Reset tarif ke default oleh Admin: bersihkan tombstone layanan dan gunakan daftar baru
+                    allDeletedSvcIds = [];
                     updatedServices = payload.services;
+                    servicesResetAt = Math.max(Date.now(), incomingResetAt);
+                } else if (servicesResetAt > 0 && incomingResetAt < servicesResetAt) {
+                    // Pengirim masih memakai data sebelum reset terakhir -> pertahankan data server pasca-reset
+                    allDeletedSvcIds = Array.isArray(existingData.deletedServiceIds) ? existingData.deletedServiceIds : [];
+                    updatedServices = Array.isArray(existingData.services) ? existingData.services : [];
+                } else {
+                    const existingDeletedSvc = Array.isArray(existingData.deletedServiceIds) ? existingData.deletedServiceIds : [];
+                    const incomingDeletedSvc = Array.isArray(payload.deletedServiceIds) ? payload.deletedServiceIds : [];
+                    allDeletedSvcIds = Array.from(new Set([...existingDeletedSvc, ...incomingDeletedSvc]));
+
+                    if (Array.isArray(payload.services)) {
+                        updatedServices = mergeServices(
+                            existingData.services,
+                            payload.services,
+                            allDeletedSvcIds
+                        );
+                    } else if (Array.isArray(existingData.services)) {
+                        const delSvcSet = new Set(allDeletedSvcIds);
+                        updatedServices = existingData.services.filter(s => s && s.id && !delSvcSet.has(s.id));
+                    }
                 }
             }
 
@@ -352,6 +416,8 @@ module.exports = async function handler(req, res) {
                 ...existingData,
                 profile: updatedProfile,
                 services: updatedServices,
+                deletedServiceIds: allDeletedSvcIds,
+                servicesResetAt: servicesResetAt,
                 catalog: mergedCatalog.length > 0 ? mergedCatalog : (existingData.catalog || []),
                 transactions: mergedTransactions,
                 deletedTransactionIds: allDeletedIds,
