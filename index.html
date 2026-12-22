@@ -302,14 +302,20 @@
                         <div class="space-y-2 text-xs">
                             <div class="grid grid-cols-2 gap-2">
                                 <div>
-                                    <label class="block font-semibold text-slate-600 mb-1">Plat Nomor Kendaraan</label>
+                                    <label class="font-semibold text-slate-600 mb-1 flex items-center justify-between gap-1">
+                                        <span>Plat Nomor Kendaraan</span>
+                                        <span id="plate-required-badge" class="hidden text-[9px] font-extrabold px-1.5 py-0.5 rounded-full whitespace-nowrap"></span>
+                                    </label>
                                     <input id="input-plate-number" type="text" placeholder="B 1234 XYZ"
-                                        class="w-full px-2.5 py-2 uppercase font-mono font-bold bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-blue-500 focus:outline-none">
+                                        class="w-full px-2.5 py-2 uppercase font-mono font-bold bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-blue-500 focus:outline-none transition-colors">
                                 </div>
                                 <div>
-                                    <label class="block font-semibold text-slate-600 mb-1">Nama Pemesan / Pelanggan</label>
+                                    <label class="font-semibold text-slate-600 mb-1 flex items-center justify-between gap-1">
+                                        <span>Nama Pemesan / Pelanggan</span>
+                                        <span id="name-required-badge" class="hidden text-[9px] font-extrabold px-1.5 py-0.5 rounded-full whitespace-nowrap"></span>
+                                    </label>
                                     <input id="input-customer-name" type="text" placeholder="Bpk. Budi"
-                                        class="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-blue-500 focus:outline-none">
+                                        class="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-blue-500 focus:outline-none transition-colors">
                                 </div>
                             </div>
                             <div>

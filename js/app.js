@@ -1319,6 +1319,7 @@ function initUI() {
     // Customer, Phone & Plate inputs
     document.getElementById('input-customer-name')?.addEventListener('input', (e) => {
         state.customerName = e.target.value;
+        if (typeof updateCartWashLoyaltyIndicator === 'function') updateCartWashLoyaltyIndicator();
     });
     document.getElementById('input-customer-phone')?.addEventListener('input', (e) => {
         state.customerPhone = e.target.value;
@@ -3692,6 +3693,7 @@ function renderCart() {
             </div>
         `;
         renderCartTotalsOnly();
+        if (typeof updateCartWashLoyaltyIndicator === 'function') updateCartWashLoyaltyIndicator();
         return;
     }
 
@@ -4118,13 +4120,52 @@ function processCheckout() {
     const isCash = state.paymentMethod === 'cash';
     const isBon = state.paymentMethod === 'bon';
 
+    // Validasi Kupon Cuci Gratis (khusus layanan Cuci Kendaraan):
+    // - Untuk User Publik: Plat Nomor Kendaraan & Nama Pemesan WAJIB diisi agar mendapatkan kupon gratis.
+    //   Jika tidak diisi, user diperingatkan; bila tetap lanjut, transaksi TIDAK dihitung untuk kupon gratis.
+    // - Untuk Staf / Admin: tetap bebas memproses kasir, dan jika Plat Nomor + Nama Pemesan diisi,
+    //   otomatis ikut terhitung mendapatkan kupon gratis (loyalitas 7x cuci gratis 1x).
+    const cartHasWash = state.cart.some(it => isWashItem(it));
+    const rawPlate = (document.getElementById('input-plate-number')?.value || state.plateNumber || '').trim();
+    const rawName = (document.getElementById('input-customer-name')?.value || state.customerName || '').trim();
+    const hasValidPlate = isValidPlateForLoyalty(rawPlate);
+    const hasValidName = isValidCustomerNameForLoyalty(rawName);
+    const washDataComplete = hasValidPlate && hasValidName;
+
+    if (isBookingMode && cartHasWash && !washDataComplete) {
+        const missingFields = [];
+        if (!hasValidPlate) missingFields.push('Plat Nomor Kendaraan');
+        if (!hasValidName) missingFields.push('Nama Pemesan');
+
+        const proceedWithoutCoupon = confirm(
+            `⚠️ VALIDASI KUPON CUCI GRATIS\n\n` +
+            `Data berikut belum diisi: ${missingFields.join(' & ')}.\n\n` +
+            `Khusus booking layanan Cuci Kendaraan, Plat Nomor Kendaraan dan Nama Pemesan WAJIB diisi agar terhitung mendapatkan Kupon Cuci Gratis (7x Cuci Gratis 1x).\n\n` +
+            `• Klik BATAL untuk mengisi data sekarang (agar mendapatkan kupon gratis).\n` +
+            `• Klik OK untuk tetap booking TANPA mendapatkan kupon gratis.`
+        );
+
+        if (!proceedWithoutCoupon) {
+            const targetInput = !hasValidPlate
+                ? document.getElementById('input-plate-number')
+                : document.getElementById('input-customer-name');
+            if (targetInput) {
+                targetInput.focus();
+                targetInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+            if (typeof updateCartWashLoyaltyIndicator === 'function') updateCartWashLoyaltyIndicator();
+            showToast(`⚠️ Lengkapi ${missingFields.join(' & ')} agar booking cuci terhitung kupon gratis!`);
+            return;
+        }
+    }
+
     const transaction = {
         id: generateId('INV'),
         invoiceNo: bookingCode,
         date: new Date().toISOString(),
-        customerName: state.customerName || (isBookingMode ? 'Pelanggan Booking Online' : 'Pelanggan Umum'),
+        customerName: rawName || (isBookingMode ? 'Pelanggan Booking Online' : 'Pelanggan Umum'),
         customerPhone: state.customerPhone || '',
-        plateNumber: state.plateNumber || '-',
+        plateNumber: rawPlate || '-',
         vehicleType: state.selectedVehicle,
         orderNote: state.orderNote || '-',
         items: JSON.parse(JSON.stringify(state.cart)),
@@ -4137,6 +4178,9 @@ function processCheckout() {
         change: isCash ? totals.change : 0,
         paymentMethod: state.paymentMethod,
         isBooking: isBookingMode,
+        // Validasi Kelayakan Kupon Cuci Gratis (Wajib Plat Nomor & Nama Pemesan untuk layanan cuci)
+        washLoyaltyEligible: cartHasWash ? washDataComplete : false,
+        createdByRole: isFullAdmin() ? 'admin' : (isStaffUser() ? 'staff' : 'user'),
         // Status Validasi Pembayaran (QRIS / Transfer / Tunai / Bon)
         paymentValidated: isCash ? true : false,
         paymentStatus: isCash ? 'verified' : (isBon ? 'bon' : 'pending'),
@@ -4172,17 +4216,17 @@ function processCheckout() {
         openReceiptModal(transaction);
     }
 
-    // Periksa pencapaian loyalitas cuci (jika transaksi memiliki layanan cuci)
-    if (typeof hasWashService === 'function' && hasWashService(transaction)) {
-        const washStats = getCustomerWashHistory(transaction.plateNumber || transaction.customerPhone);
+    // Periksa pencapaian loyalitas cuci (hanya jika transaksi memiliki layanan cuci & memenuhi syarat validasi kupon gratis)
+    if (typeof isTransactionWashLoyaltyEligible === 'function' && isTransactionWashLoyaltyEligible(transaction)) {
+        const washStats = getCustomerWashHistory(transaction.plateNumber);
         if (washStats.washCount % 7 === 0 && washStats.washCount > 0) {
             setTimeout(() => {
                 if (isFullAdmin()) {
-                    if (confirm(`🎉 SELAMAT! Pelanggan dengan Plat Nomor ${transaction.plateNumber || 'ini'} telah mencapai 7 Kunjungan Cuci di JAARS Garage!\n\nApakah Anda ingin menerbitkan & mencetak STRUK BUKTI PENUKARAN CUCI GRATIS sekarang?`)) {
-                        issueFreeWashVoucherForCustomer(transaction.plateNumber || transaction.customerPhone);
+                    if (confirm(`🎉 SELAMAT! Pelanggan ${transaction.customerName} (Plat ${transaction.plateNumber}) telah mencapai 7 Kunjungan Cuci di JAARS Garage!\n\nApakah Anda ingin menerbitkan & mencetak STRUK BUKTI PENUKARAN CUCI GRATIS sekarang?`)) {
+                        issueFreeWashVoucherForCustomer(transaction.plateNumber);
                     }
                 } else if (isStaffUser()) {
-                    showToast(`🎉 Pelanggan Plat ${transaction.plateNumber || 'ini'} telah mencapai 7x Cuci! Informasikan ke Admin untuk penerbitan struk cuci gratis.`);
+                    showToast(`🎉 Pelanggan ${transaction.customerName} (Plat ${transaction.plateNumber}) telah mencapai 7x Cuci! Informasikan ke Admin untuk penerbitan struk cuci gratis.`);
                 }
             }, 800);
         }
@@ -4436,6 +4480,14 @@ function generateReceiptHTML(tx) {
                         <span>${formatRupiah(tx.change)}</span>
                     </div>
                 ` : ''}
+                ${hasWashService(tx) ? `
+                    <div style="display: flex; justify-content: space-between; font-size: 11px; margin-top: 4px; padding-top: 4px; border-top: 1px dashed #cbd5e1;">
+                        <span>Kupon Cuci 7x:</span>
+                        <span style="font-weight: 700; color: ${isTransactionWashLoyaltyEligible(tx) ? '#059669' : '#dc2626'};">
+                            ${isTransactionWashLoyaltyEligible(tx) ? '✅ Terhitung Stamp' : '❌ Tidak Terhitung (Data Belum Lengkap)'}
+                        </span>
+                    </div>
+                ` : ''}
             </div>
 
             <div class="receipt-double-line"></div>
@@ -4516,6 +4568,15 @@ _${state.profile?.receiptFooter || 'Terima kasih atas kepercayaan Anda di JAARS 
 `;
     } else {
         // Mode Pengguna/Booking: Kirim ke Admin JAARS
+        let washCouponLine = '';
+        if (hasWashService(tx)) {
+            if (isTransactionWashLoyaltyEligible(tx)) {
+                const ws = getCustomerWashHistory(tx.plateNumber);
+                washCouponLine = `\n• *Kupon Cuci Gratis (7x):* ✅ Terhitung Stamp Loyalitas (${ws.stampsInCycle}/7 Stamp)`;
+            } else {
+                washCouponLine = `\n• *Kupon Cuci Gratis (7x):* ❌ Tidak Mendapat Kupon (Plat Nomor / Nama tidak diisi lengkap)`;
+            }
+        }
         waMessage = 
 `*📅 KONFIRMASI BOOKING PELAYANAN BENGKEL*
 *KODE BOOKING: #${tx.invoiceNo}*
@@ -4526,7 +4587,7 @@ _${state.profile?.receiptFooter || 'Terima kasih atas kepercayaan Anda di JAARS 
 *👤 DATA PEMESAN:*
 • *Nama Pelanggan:* ${tx.customerName || 'Pelanggan Online'}
 • *Nomor WhatsApp Pemesan:* ${tx.customerPhone || '-'}
-• *Kendaraan:* ${tx.vehicleType.toUpperCase()} ${tx.plateNumber ? `(${tx.plateNumber})` : ''}
+• *Kendaraan:* ${tx.vehicleType.toUpperCase()} ${tx.plateNumber ? `(${tx.plateNumber})` : ''}${washCouponLine}
 ${tx.orderNote && tx.orderNote !== '-' ? `• *Rencana Datang / Catatan:* ${tx.orderNote}\n` : ''}
 *📋 RINCIAN LAYANAN & ESTIMASI BIAYA:*
 ${itemsText}
@@ -4722,6 +4783,8 @@ window.setSummaryValidationFilter = setSummaryValidationFilter;
 
 function isWashItem(item) {
     if (!item) return false;
+    // Item penukaran voucher cuci gratis Rp 0 tidak ikut dihitung sebagai kunjungan stamp baru
+    if (item.freeWashVoucherId) return false;
     const catId = (item.categoryId || '').toLowerCase();
     const name = (item.name || '').toLowerCase();
     return catId === 'cuci' || name.includes('cuci') || name.includes('wash') || name.includes('snow');
@@ -4740,6 +4803,38 @@ function normalizePhone(phone) {
     let digits = (phone || '').replace(/\D/g, '');
     if (digits.startsWith('62')) digits = '0' + digits.slice(2);
     return digits;
+}
+
+// Validasi data wajib kupon cuci gratis: Plat Nomor Kendaraan & Nama Pemesan harus terisi valid
+function isValidPlateForLoyalty(plate) {
+    const raw = (plate || '').trim();
+    if (!raw || raw === '-') return false;
+    return normalizePlate(raw).length >= 2;
+}
+
+function isValidCustomerNameForLoyalty(name) {
+    const raw = (name || '').trim();
+    if (!raw || raw === '-' || raw.length < 2) return false;
+    const lower = raw.toLowerCase();
+    if (
+        lower === 'pelanggan booking online' ||
+        lower === 'pelanggan umum' ||
+        lower === 'pelanggan cuci' ||
+        lower === 'pelanggan online'
+    ) {
+        return false;
+    }
+    return true;
+}
+
+function isWashLoyaltyDataComplete(plate, name) {
+    return isValidPlateForLoyalty(plate) && isValidCustomerNameForLoyalty(name);
+}
+
+function isTransactionWashLoyaltyEligible(tx) {
+    if (!tx || !hasWashService(tx)) return false;
+    if (tx.washLoyaltyEligible === false) return false;
+    return isWashLoyaltyDataComplete(tx.plateNumber, tx.customerName);
 }
 
 function saveFreeWashVouchers() {
@@ -4792,7 +4887,7 @@ function getCustomerWashHistory(identifier) {
     const washTxList = (state.transactions || []).filter(tx => {
         if (!tx || isSeedTransaction(tx)) return false;
         if (delSet.has(tx.id) || delSet.has(tx.invoiceNo)) return false;
-        if (!hasWashService(tx)) return false;
+        if (!isTransactionWashLoyaltyEligible(tx)) return false;
         const pNorm = normalizePlate(tx.plateNumber);
         const phNorm = normalizePhone(tx.customerPhone);
         const matches = (normId && pNorm && pNorm === normId) || 
@@ -4849,7 +4944,7 @@ function getAllWashCustomers() {
     (state.transactions || []).forEach(tx => {
         if (!tx || isSeedTransaction(tx)) return;
         if (delSet.has(tx.id) || delSet.has(tx.invoiceNo)) return;
-        if (!hasWashService(tx)) return;
+        if (!isTransactionWashLoyaltyEligible(tx)) return;
         const plate = (tx.plateNumber && tx.plateNumber !== '-') ? tx.plateNumber : '';
         const phone = tx.customerPhone || '';
         const normP = normalizePlate(plate);
@@ -5329,21 +5424,80 @@ function issueFreeWashVoucherForCustomer(identifier) {
 
 function updateCartWashLoyaltyIndicator() {
     const indicatorEl = document.getElementById('cart-wash-loyalty-indicator');
-    if (!indicatorEl) return;
-
     const plateInput = document.getElementById('input-plate-number');
+    const nameInput = document.getElementById('input-customer-name');
     const phoneInput = document.getElementById('input-customer-phone');
+    const plateBadge = document.getElementById('plate-required-badge');
+    const nameBadge = document.getElementById('name-required-badge');
+
     const currentPlate = plateInput ? plateInput.value.trim() : (state.plateNumber || '');
+    const currentName = nameInput ? nameInput.value.trim() : (state.customerName || '');
     const currentPhone = phoneInput ? phoneInput.value.trim() : (state.customerPhone || '');
 
     const hasWash = state.cart.some(it => isWashItem(it));
+    const hasValidPlate = isValidPlateForLoyalty(currentPlate);
+    const hasValidName = isValidCustomerNameForLoyalty(currentName);
+    const isComplete = hasValidPlate && hasValidName;
+    const isPublicUser = !hasKasirAccess();
+
+    // 1. Update badge & warna border input Plat Nomor & Nama Pemesan
+    // Aturan wajib diisi HANYA aktif saat keranjang berisi layanan Cuci Kendaraan
+    const basePlateClass = 'w-full px-2.5 py-2 uppercase font-mono font-bold rounded-xl focus:bg-white focus:outline-none transition-colors border';
+    const baseNameClass = 'w-full px-2.5 py-2 rounded-xl focus:bg-white focus:outline-none transition-colors border';
+
+    if (hasWash) {
+        if (plateBadge) {
+            plateBadge.classList.remove('hidden');
+            if (hasValidPlate) {
+                plateBadge.textContent = '✓ OK';
+                plateBadge.className = 'text-[9px] font-extrabold px-1.5 py-0.5 rounded-full whitespace-nowrap bg-emerald-100 text-emerald-700';
+            } else if (isPublicUser) {
+                plateBadge.textContent = '*Wajib Kupon';
+                plateBadge.className = 'text-[9px] font-extrabold px-1.5 py-0.5 rounded-full whitespace-nowrap bg-rose-100 text-rose-700';
+            } else {
+                plateBadge.textContent = 'Kupon 7x';
+                plateBadge.className = 'text-[9px] font-extrabold px-1.5 py-0.5 rounded-full whitespace-nowrap bg-amber-100 text-amber-800';
+            }
+        }
+        if (nameBadge) {
+            nameBadge.classList.remove('hidden');
+            if (hasValidName) {
+                nameBadge.textContent = '✓ OK';
+                nameBadge.className = 'text-[9px] font-extrabold px-1.5 py-0.5 rounded-full whitespace-nowrap bg-emerald-100 text-emerald-700';
+            } else if (isPublicUser) {
+                nameBadge.textContent = '*Wajib Kupon';
+                nameBadge.className = 'text-[9px] font-extrabold px-1.5 py-0.5 rounded-full whitespace-nowrap bg-rose-100 text-rose-700';
+            } else {
+                nameBadge.textContent = 'Kupon 7x';
+                nameBadge.className = 'text-[9px] font-extrabold px-1.5 py-0.5 rounded-full whitespace-nowrap bg-amber-100 text-amber-800';
+            }
+        }
+        if (plateInput) {
+            plateInput.className = basePlateClass + (hasValidPlate
+                ? ' bg-emerald-50/30 border-emerald-400 focus:border-emerald-500'
+                : (isPublicUser ? ' bg-rose-50/40 border-rose-400 focus:border-rose-500' : ' bg-amber-50/30 border-amber-300 focus:border-blue-500'));
+        }
+        if (nameInput) {
+            nameInput.className = baseNameClass + (hasValidName
+                ? ' bg-emerald-50/30 border-emerald-400 focus:border-emerald-500'
+                : (isPublicUser ? ' bg-rose-50/40 border-rose-400 focus:border-rose-500' : ' bg-amber-50/30 border-amber-300 focus:border-blue-500'));
+        }
+    } else {
+        if (plateBadge) plateBadge.classList.add('hidden');
+        if (nameBadge) nameBadge.classList.add('hidden');
+        if (plateInput) plateInput.className = basePlateClass + ' bg-slate-50 border-slate-200 focus:border-blue-500';
+        if (nameInput) nameInput.className = baseNameClass + ' bg-slate-50 border-slate-200 focus:border-blue-500';
+    }
+
+    if (!indicatorEl) return;
 
     if (!currentPlate && !currentPhone && !hasWash) {
         indicatorEl.classList.add('hidden');
         return;
     }
 
-    const history = getCustomerWashHistory(currentPlate || currentPhone);
+    const lookupId = hasValidPlate ? currentPlate : (currentPhone || '');
+    const history = getCustomerWashHistory(lookupId);
     const washCount = history.washCount;
     const stamps = history.stampsInCycle;
     const isEligible = history.isEligibleForFreeWash || (washCount >= 7);
@@ -5367,15 +5521,63 @@ function updateCartWashLoyaltyIndicator() {
         `;
     }).join('');
 
+    // Banner Validasi Kupon Cuci Gratis (muncul khusus jika ada layanan cuci di keranjang)
+    let validationBannerHTML = '';
+    if (hasWash) {
+        if (!isComplete) {
+            if (isPublicUser) {
+                validationBannerHTML = `
+                    <div class="p-2.5 bg-rose-50 border border-rose-300 rounded-xl flex flex-col gap-1.5">
+                        <div class="font-extrabold text-[11px] text-rose-800 flex items-center gap-1.5">
+                            <span>⚠️</span>
+                            <span>Validasi Kupon Cuci Gratis — Wajib Diisi!</span>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                            <span class="px-2 py-0.5 rounded-full border ${hasValidPlate ? 'bg-emerald-100 text-emerald-800 border-emerald-300' : 'bg-white text-rose-700 border-rose-300'}">
+                                ${hasValidPlate ? '✓' : '✕'} Plat Nomor Kendaraan
+                            </span>
+                            <span class="px-2 py-0.5 rounded-full border ${hasValidName ? 'bg-emerald-100 text-emerald-800 border-emerald-300' : 'bg-white text-rose-700 border-rose-300'}">
+                                ${hasValidName ? '✓' : '✕'} Nama Pemesan
+                            </span>
+                        </div>
+                        <p class="text-[10px] text-rose-700 leading-relaxed">
+                            Khusus booking layanan <strong>Cuci Kendaraan</strong>, isi <strong>Plat Nomor</strong> dan <strong>Nama Pemesan</strong> agar terhitung kupon cuci gratis (7x cuci gratis 1x). Jika tidak diisi, Anda <strong>tidak mendapatkan kupon gratis</strong>.
+                        </p>
+                    </div>
+                `;
+            } else {
+                validationBannerHTML = `
+                    <div class="p-2 bg-amber-50 border border-amber-200 rounded-xl text-[10px] text-amber-900 leading-relaxed flex items-start gap-1.5">
+                        <span>💡</span>
+                        <span><strong>Info Kupon Gratis (${isStaffUser() ? 'Staf Kasir' : 'Admin'}):</strong> Isi <strong>Plat Nomor Kendaraan</strong> & <strong>Nama Pemesan</strong> agar cuci ini otomatis terhitung ke kupon cuci gratis 7x.</span>
+                    </div>
+                `;
+            }
+        } else {
+            const nextStamp = (stamps % 7) + 1;
+            const roleNote = isPublicUser
+                ? 'Validasi Kupon Gratis Terpenuhi!'
+                : `Data Lengkap — Terhitung Kupon Gratis (${isStaffUser() ? 'Input Staf' : 'Input Admin'})`;
+            validationBannerHTML = `
+                <div class="p-2 bg-emerald-50 border border-emerald-200 rounded-xl text-[10px] text-emerald-800 font-bold flex items-center justify-between flex-wrap gap-1">
+                    <span class="flex items-center gap-1"><span>✅</span><span>${roleNote}</span></span>
+                    <span class="px-1.5 py-0.5 bg-white border border-emerald-200 rounded-md text-emerald-700 font-mono">Stamp ke-${nextStamp}/7</span>
+                </div>
+            `;
+        }
+    }
+
     indicatorEl.innerHTML = `
         <div class="p-3 bg-gradient-to-r from-cyan-50 to-blue-50 border border-cyan-200 rounded-2xl flex flex-col gap-2 shadow-xs">
+            ${validationBannerHTML}
+
             <div class="flex items-center justify-between flex-wrap gap-1">
                 <div class="flex items-center gap-2">
                     <span class="text-base">🚿</span>
                     <div>
                         <div class="font-extrabold text-xs text-cyan-950 flex items-center gap-1.5">
                             <span>Program Loyalitas Cuci 7x Gratis 1x</span>
-                            ${currentPlate ? `<span class="font-mono bg-white px-1.5 py-0.5 rounded border border-cyan-200 text-[10px] text-cyan-800">${currentPlate}</span>` : ''}
+                            ${hasValidPlate ? `<span class="font-mono bg-white px-1.5 py-0.5 rounded border border-cyan-200 text-[10px] text-cyan-800">${escapeHtml(currentPlate)}</span>` : ''}
                         </div>
                         <div class="text-[10px] text-cyan-700">
                             Total Kunjungan Cuci: <strong class="text-cyan-950">${washCount} kali</strong> • Status Siklus: <strong>${stamps}/7 Stamp</strong>
@@ -5405,7 +5607,7 @@ function updateCartWashLoyaltyIndicator() {
                         <span>Pelanggan berhak atas 1x Cuci Gratis (Sudah 7x Cuci)!</span>
                     </div>
                     ${isFullAdmin() ? `
-                    <button type="button" onclick="issueFreeWashVoucherForCustomer('${currentPlate || currentPhone}')"
+                    <button type="button" onclick="issueFreeWashVoucherForCustomer('${escapeHtml(lookupId)}')"
                         class="px-2.5 py-1 bg-cyan-700 hover:bg-cyan-800 text-white text-[11px] font-black rounded-lg shadow-xs transition-all active:scale-95 cursor-pointer">
                         🎟️ Terbitkan Struk Cuci Gratis
                     </button>` : `<span class="text-[10px] font-semibold text-amber-800">Informasikan ke Admin untuk penerbitan kupon</span>`}
