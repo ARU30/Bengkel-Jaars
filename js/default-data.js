@@ -25,6 +25,11 @@ const DEFAULT_ADMIN = {
     password: "@RU54putr0"
 };
 
+const DEFAULT_STAFF = {
+    email: "staf@jaarsgarage.com",
+    password: "stafjaars123"
+};
+
 const DEFAULT_CATEGORIES = [
     {
         "id": "tambal",

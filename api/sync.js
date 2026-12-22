@@ -360,6 +360,8 @@ module.exports = async function handler(req, res) {
                 loyaltyClearedVehicles: mergedClearedVehicles,
                 adminEmail: isSenderAdmin ? (payload.adminEmail || existingData.adminEmail) : existingData.adminEmail,
                 adminPassword: isSenderAdmin ? (payload.adminPassword || existingData.adminPassword) : existingData.adminPassword,
+                staffEmail: isSenderAdmin ? (payload.staffEmail || existingData.staffEmail) : existingData.staffEmail,
+                staffPassword: isSenderAdmin ? (payload.staffPassword || existingData.staffPassword) : existingData.staffPassword,
                 updatedAt: Date.now()
             };
 

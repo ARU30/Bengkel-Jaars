@@ -59,25 +59,25 @@
     <!-- TOP NAVIGATION BAR -->
     <header class="bg-white/95 backdrop-blur-md border-b border-slate-200/80 sticky top-0 z-30 shadow-xs no-print">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div class="flex items-center justify-between min-h-[72px] sm:min-h-[88px] py-2 sm:py-3 gap-4">
+            <div class="flex flex-wrap items-center justify-between min-h-[72px] sm:min-h-[84px] py-2 sm:py-2.5 gap-2.5">
                 <!-- Brand Title -->
-                <div class="flex items-center gap-3 sm:gap-4">
-                    <img src="img/logo.png" alt="Logo Bengkel" class="w-16 h-16 sm:w-20 sm:h-20 object-contain shrink-0 drop-shadow-sm">
-                    <div>
+                <div class="flex items-center gap-2.5 sm:gap-3 shrink-0">
+                    <img src="img/logo.png" alt="Logo Bengkel" class="w-14 h-14 sm:w-16 sm:h-16 object-contain shrink-0 drop-shadow-sm">
+                    <div class="max-w-[230px] sm:max-w-[260px]">
                         <div class="flex items-center gap-2">
-                            <h1 id="header-bengkel-name" class="font-extrabold text-base sm:text-xl text-slate-900 leading-tight">
+                            <h1 id="header-bengkel-name" class="font-extrabold text-sm sm:text-base text-slate-900 leading-tight">
                                 Bengkel Ban & Cuci
                             </h1>
                         </div>
-                        <p id="header-bengkel-tagline" class="text-xs sm:text-sm text-slate-500 hidden sm:block">
+                        <p id="header-bengkel-tagline" class="text-[11px] sm:text-xs text-slate-500 hidden sm:block leading-snug">
                             Tambal Ban, Bongkar Roda & Cuci Kendaraan
                         </p>
                     </div>
                 </div>
 
                 <!-- Navigation & Admin Mode Controls -->
-                <div class="flex items-center gap-2">
-                    <nav class="flex items-center bg-slate-100 p-1 rounded-2xl border border-slate-200/80">
+                <div class="flex flex-wrap items-center gap-2">
+                    <nav class="flex flex-wrap items-center bg-slate-100 p-1 rounded-2xl border border-slate-200/80 gap-0.5">
                         <!-- Menu Booking Pelayanan untuk Pengguna / User (Kasir untuk Admin) -->
                         <button data-tab-target="pos" id="nav-btn-pos"
                             class="px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-all bg-blue-600 text-white shadow-sm cursor-pointer"
@@ -87,7 +87,7 @@
                         </button>
 
                         <!-- Menu Katalog Ban & Oli untuk Pengguna / User -->
-                        <button data-tab-target="catalog" 
+                        <button data-tab-target="catalog" id="nav-btn-catalog"
                             class="px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1.5 text-slate-600 hover:bg-slate-200/60 transition-all"
                             title="Katalog Ban Motor, Mobil & Oli Kendaraan">
                             <span>🛞</span>
@@ -96,7 +96,7 @@
                         </button>
 
                         <!-- Menu Informasi untuk Pengguna / User -->
-                        <button data-tab-target="info" 
+                        <button data-tab-target="info" id="nav-btn-info"
                             class="px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1.5 text-slate-600 hover:bg-slate-200/60 transition-all"
                             title="Informasi kontak, alamat, email dan jam buka bengkel">
                             <span>ℹ️</span>
@@ -144,15 +144,20 @@
                         <div id="admin-auth-controls" class="flex items-center">
                             <button id="btn-admin-login" type="button"
                                 class="px-3 py-2 bg-slate-100 hover:bg-slate-200 border border-slate-200/80 text-slate-700 text-xs font-bold rounded-2xl flex items-center gap-1.5 transition-all shadow-xs"
-                                title="Masuk sebagai Admin (Email & Password)">
+                                title="Masuk sebagai Admin atau Karyawan Staf (Email & Password)">
                                 <span>🔒</span>
                                 <span class="hidden sm:inline">Mode Admin</span>
                             </button>
 
                             <div id="admin-logged-in-bar" class="hidden items-center gap-2">
+                                <span id="logged-in-role-badge"
+                                    class="px-2.5 py-1.5 bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-extrabold rounded-2xl flex items-center gap-1 whitespace-nowrap">
+                                    <span>👑</span>
+                                    <span>Admin</span>
+                                </span>
                                 <button id="btn-admin-logout" type="button"
-                                    class="px-3 py-2 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold rounded-2xl flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
-                                    title="Kunci kembali ke mode Kasir / Pengguna biasa">
+                                    class="px-3 py-2 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold rounded-2xl flex items-center gap-1.5 transition-all shadow-xs cursor-pointer whitespace-nowrap"
+                                    title="Keluar & kembali ke mode Pengguna biasa">
                                     <span>🚪</span>
                                     <span class="hidden sm:inline">Kunci / Keluar</span>
                                 </button>
@@ -1848,6 +1853,69 @@
                         </div>
                     </form>
 
+                    <!-- PENGATURAN AKUN KARYAWAN / STAF (AKSES KHUSUS BOOKING PELAYANAN) -->
+                    <div class="mt-6 pt-6 border-t border-slate-200/80">
+                        <div class="flex items-center justify-between mb-2">
+                            <div class="flex items-center gap-2">
+                                <span class="text-base">👤</span>
+                                <h3 class="font-extrabold text-slate-900 text-sm">Pengaturan Akun Karyawan / Staf</h3>
+                            </div>
+                            <span class="text-[11px] font-bold text-blue-800 bg-blue-100 px-2.5 py-0.5 rounded-full border border-blue-200">
+                                Khusus Booking Pelayanan
+                            </span>
+                        </div>
+                        <p class="text-xs text-slate-500 mb-4 leading-relaxed">
+                            Kelola akun login khusus karyawan/staf bengkel. Akun ini <strong>hanya dapat mengakses menu Booking Pelayanan / Kasir</strong> (pembayaran tunai, QRIS, Transfer BRI, Bon, diskon kasir, item bebas, dan cetak struk) dan <strong>tidak dapat membuka menu lain</strong> (Katalog, Info, Ringkasan Pembayaran, Kelola Tarif, Laporan, maupun Profil).
+                        </p>
+
+                        <form id="form-staff-account" class="space-y-3 bg-blue-50/40 p-4 sm:p-5 rounded-2xl border border-blue-200/70">
+                            <div>
+                                <label class="block text-xs font-bold text-slate-700 mb-1">Alamat Email Login Karyawan / Staf</label>
+                                <div class="relative">
+                                    <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400">✉️</span>
+                                    <input id="settings-staff-email" type="email" required placeholder="misal: staf@jaarsgarage.com"
+                                        class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-blue-500 font-semibold text-slate-900">
+                                </div>
+                            </div>
+
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                    <label class="block text-xs font-bold text-slate-700 mb-1">
+                                        <span>Password Staf Baru</span>
+                                        <span class="font-normal text-slate-400 text-[10px] ml-1">(kosongkan jika tidak diubah)</span>
+                                    </label>
+                                    <div class="relative">
+                                        <input id="settings-staff-password" type="password" minlength="6" placeholder="Minimal 6 karakter"
+                                            class="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-blue-500 font-mono text-slate-900 pr-10">
+                                        <button type="button" class="btn-toggle-pwd absolute inset-y-0 right-0 pr-3 flex items-center text-xs text-slate-400 hover:text-slate-600" data-target="settings-staff-password" title="Lihat/Sembunyikan Password">
+                                            👁️
+                                        </button>
+                                    </div>
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold text-slate-700 mb-1">Konfirmasi Password Staf</label>
+                                    <div class="relative">
+                                        <input id="settings-staff-confirm-password" type="password" minlength="6" placeholder="Ulangi password staf baru"
+                                            class="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-blue-500 font-mono text-slate-900 pr-10">
+                                        <button type="button" class="btn-toggle-pwd absolute inset-y-0 right-0 pr-3 flex items-center text-xs text-slate-400 hover:text-slate-600" data-target="settings-staff-confirm-password" title="Lihat/Sembunyikan Password">
+                                            👁️
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <span class="text-[10px] text-slate-500">
+                                    💡 Gunakan email yang berbeda dari akun Admin utama.
+                                </span>
+                                <button type="submit" id="btn-save-staff-account"
+                                    class="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shrink-0 transition-all shadow-sm active:scale-95">
+                                    Simpan Akun Karyawan Staf
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+
                     <!-- KARTU SINKRONISASI CLOUD & MULTI-PERANGKAT (VERCEL AUTO-SYNC) -->
                     <div class="mt-8 pt-6 border-t border-slate-200/80">
                         <div class="flex items-center justify-between pb-3 mb-4 border-b border-slate-100">
@@ -1973,7 +2041,7 @@
     </footer>
 
     <!-- ============================================================== -->
-    <!-- MODAL: LOGIN ADMIN (EMAIL & PASSWORD)                          -->
+    <!-- MODAL: LOGIN SISTEM ADMIN & KARYAWAN STAF (EMAIL & PASSWORD)   -->
     <!-- ============================================================== -->
     <div id="modal-admin-login" class="modal-backdrop fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 hidden no-print">
         <div class="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl flex flex-col gap-4">
@@ -1983,16 +2051,34 @@
                         🔐
                     </div>
                     <div>
-                        <h3 class="font-extrabold text-base text-slate-900">Masuk Akun Admin</h3>
-                        <p class="text-[11px] text-slate-400">Autentikasi email & password resmi</p>
+                        <h3 class="font-extrabold text-base text-slate-900">Masuk Sistem Admin & Staf</h3>
+                        <p class="text-[11px] text-slate-400">Autentikasi 2 tingkat akses (Admin / Staf)</p>
                     </div>
                 </div>
                 <button data-close-modal class="text-slate-400 hover:text-slate-600 text-lg font-bold">✕</button>
             </div>
 
+            <!-- Pilihan Cepat Jenis Akun (Admin / Karyawan Staf) -->
+            <div class="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-2xl border border-slate-200/80">
+                <button type="button" id="login-role-btn-admin" onclick="selectLoginAccountType('admin')"
+                    class="py-2 px-2.5 rounded-xl text-xs font-extrabold bg-blue-600 text-white shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer">
+                    <span>👑</span>
+                    <span>Admin</span>
+                </button>
+                <button type="button" id="login-role-btn-staff" onclick="selectLoginAccountType('staff')"
+                    class="py-2 px-2.5 rounded-xl text-xs font-bold text-slate-600 hover:bg-white/70 transition-all flex items-center justify-center gap-1.5 cursor-pointer">
+                    <span>👤</span>
+                    <span>Karyawan Staf</span>
+                </button>
+            </div>
+
+            <div id="login-role-hint" class="text-[11px] text-blue-900 bg-blue-50/80 border border-blue-200/80 rounded-xl px-3 py-2 leading-relaxed">
+                <strong>👑 Akses Admin Penuh:</strong> Dapat mengakses semua menu (Booking/Kasir, Katalog, Info, Ringkasan Pembayaran, Kelola Tarif, Laporan & Profil).
+            </div>
+
             <form id="form-admin-login" class="space-y-3.5">
                 <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-1">Alamat Email Admin</label>
+                    <label id="login-email-label" class="block text-xs font-bold text-slate-700 mb-1">Alamat Email Akun</label>
                     <div class="relative">
                         <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 text-xs">✉️</span>
                         <input id="admin-email-input" type="email" placeholder="admin@jaarsgarage.com" required autocomplete="email"
@@ -2002,7 +2088,7 @@
 
                 <div>
                     <div class="flex items-center justify-between mb-1">
-                        <label class="block text-xs font-bold text-slate-700">Password Admin</label>
+                        <label id="login-password-label" class="block text-xs font-bold text-slate-700">Password</label>
                     </div>
                     <div class="relative">
                         <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 text-xs">🔒</span>
@@ -2018,20 +2104,20 @@
                 </div>
 
                 <div class="pt-1 flex flex-col gap-2">
-                    <button type="submit"
-                        class="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs rounded-xl shadow-md transition-all active:scale-98">
-                        🔐 Buka Akses Mode Admin
+                    <button id="btn-submit-admin-login" type="submit"
+                        class="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs rounded-xl shadow-md transition-all active:scale-98 cursor-pointer">
+                        🔐 Masuk sebagai Admin
                     </button>
                     <button data-close-modal type="button"
-                        class="w-full py-2 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs rounded-xl transition-all">
+                        class="w-full py-2 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs rounded-xl transition-all cursor-pointer">
                         Batal
                     </button>
                 </div>
 
                 <div class="text-[11px] text-slate-500 text-center bg-slate-50 p-2.5 rounded-xl border border-slate-100 leading-relaxed">
-                    Akun bawaan awal:<br>
-                    Email: <strong class="text-slate-800 font-mono">admin@jaarsgarage.com</strong><br>
-                    Password: <strong class="text-slate-800 font-mono">admin123</strong>
+                    <strong>2 Akun Tersedia:</strong><br>
+                    Admin: <span class="text-slate-800 font-mono font-semibold" id="login-hint-admin-email">admin@jaarsgarage.com</span><br>
+                    Karyawan Staf: <span class="text-slate-800 font-mono font-semibold" id="login-hint-staff-email">staf@jaarsgarage.com</span>
                 </div>
             </form>
         </div>

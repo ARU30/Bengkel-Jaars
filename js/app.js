@@ -35,10 +35,13 @@ let state = {
     // Active Tab View
     activeTab: 'pos', // 'pos' | 'prices' | 'history' | 'settings'
 
-    // Admin Auth State (Email & Password)
-    isAdmin: false,
+    // Admin & Staff Auth State (Email & Password - 2 Tingkat Akses)
+    isAdmin: false, // true jika login sebagai Admin penuh atau Karyawan Staf (akses POS kasir)
+    userRole: 'guest', // 'guest' | 'staff' | 'admin'
     adminEmail: DEFAULT_ADMIN.email,
     adminPassword: DEFAULT_ADMIN.password,
+    staffEmail: (typeof DEFAULT_STAFF !== 'undefined' && DEFAULT_STAFF.email) ? DEFAULT_STAFF.email : 'staf@jaarsgarage.com',
+    staffPassword: (typeof DEFAULT_STAFF !== 'undefined' && DEFAULT_STAFF.password) ? DEFAULT_STAFF.password : 'stafjaars123',
 
     // Catalog State (Ban & Oli)
     catalog: [],
@@ -72,6 +75,29 @@ let state = {
 };
 
 const ADMIN_JAARS_PHONE = '085156696378';
+
+// --- ROLE HELPERS (2 AKUN SISTEM: ADMIN PENUH & KARYAWAN STAF) ---
+function getDefaultStaffCredentials() {
+    if (typeof DEFAULT_STAFF !== 'undefined' && DEFAULT_STAFF) {
+        return {
+            email: (DEFAULT_STAFF.email || 'staf@jaarsgarage.com').toLowerCase().trim(),
+            password: DEFAULT_STAFF.password || 'stafjaars123'
+        };
+    }
+    return { email: 'staf@jaarsgarage.com', password: 'stafjaars123' };
+}
+
+function isFullAdmin() {
+    return Boolean(state.isAdmin && state.userRole === 'admin');
+}
+
+function isStaffUser() {
+    return Boolean(state.isAdmin && state.userRole === 'staff');
+}
+
+function hasKasirAccess() {
+    return Boolean(state.isAdmin && (state.userRole === 'admin' || state.userRole === 'staff'));
+}
 
 // --- HELPER FORMATTERS ---
 function formatRupiah(number) {
@@ -154,6 +180,12 @@ function loadData() {
         state.adminEmail = (savedAdminEmail || DEFAULT_ADMIN.email).toLowerCase().trim();
         state.adminPassword = savedAdminPassword || DEFAULT_ADMIN.password;
 
+        const defaultStaff = getDefaultStaffCredentials();
+        const savedStaffEmail = localStorage.getItem('bengkel_staff_email');
+        const savedStaffPassword = localStorage.getItem('bengkel_staff_password');
+        state.staffEmail = (savedStaffEmail || defaultStaff.email).toLowerCase().trim();
+        state.staffPassword = savedStaffPassword || defaultStaff.password;
+
         const savedCloudUrl = localStorage.getItem('bengkel_cloud_sync_url');
         if (savedCloudUrl) state.cloudSyncUrl = savedCloudUrl;
         const savedLastSync = localStorage.getItem('bengkel_last_sync_time');
@@ -183,8 +215,19 @@ function loadData() {
             state.loyaltyClearedVehicles = [];
         }
 
-        // Check if admin is currently logged in in this session
-        state.isAdmin = sessionStorage.getItem('bengkel_is_admin') === 'true';
+        // Check if admin or staff is currently logged in in this session
+        const savedLoggedIn = sessionStorage.getItem('bengkel_is_admin') === 'true';
+        const savedRole = sessionStorage.getItem('bengkel_user_role');
+        if (savedLoggedIn) {
+            state.userRole = (savedRole === 'staff') ? 'staff' : 'admin';
+            state.isAdmin = true;
+            if (state.userRole === 'staff') {
+                state.activeTab = 'pos';
+            }
+        } else {
+            state.userRole = 'guest';
+            state.isAdmin = false;
+        }
     } catch (e) {
         console.error("Error loading localStorage data:", e);
         state.profile = { ...DEFAULT_PROFILE };
@@ -454,6 +497,12 @@ function checkUrlSyncPayload() {
                 localStorage.setItem('bengkel_admin_email', state.adminEmail);
                 localStorage.setItem('bengkel_admin_password', state.adminPassword);
             }
+            if (data.staffEmail) {
+                state.staffEmail = data.staffEmail.toLowerCase().trim();
+                state.staffPassword = data.staffPassword || state.staffPassword;
+                localStorage.setItem('bengkel_staff_email', state.staffEmail);
+                localStorage.setItem('bengkel_staff_password', state.staffPassword);
+            }
             state.lastSyncTime = data.updatedAt || Date.now();
             localStorage.setItem('bengkel_last_sync_time', String(state.lastSyncTime));
 
@@ -560,6 +609,13 @@ async function syncFromCloud(silent = false) {
             localStorage.setItem('bengkel_admin_password', state.adminPassword);
             changed = true;
         }
+        if (cloudData.staffEmail) {
+            state.staffEmail = cloudData.staffEmail.toLowerCase().trim();
+            state.staffPassword = cloudData.staffPassword || state.staffPassword;
+            localStorage.setItem('bengkel_staff_email', state.staffEmail);
+            localStorage.setItem('bengkel_staff_password', state.staffPassword);
+            changed = true;
+        }
 
         // Sinkronisasi Penghapusan Nota (Tombstone Deletion)
         if (Array.isArray(cloudData.deletedTransactionIds)) {
@@ -640,8 +696,8 @@ async function syncFromCloud(silent = false) {
 
         updateCloudSyncIndicator('synced', `Cloud Aktif (${source})`);
         
-        // Tampilkan notifikasi jika ada nota/booking baru masuk dari perangkat lain!
-        if (state.isAdmin && newTransactionsCount > 0) {
+        // Tampilkan notifikasi jika ada nota/booking baru masuk dari perangkat lain (khusus Admin penuh)
+        if (isFullAdmin() && newTransactionsCount > 0) {
             showToast(`🔔 Ada ${newTransactionsCount} nota/booking baru masuk dari perangkat lain!`);
         } else if (!silent) {
             showToast(`✅ Berhasil mengambil data terbaru dari ${source}!`);
@@ -660,10 +716,11 @@ async function syncToCloud(triggerLabel = 'Konfigurasi', extraPayload = {}) {
 
     const delSet = new Set(state.deletedTransactionIds || []);
     const catDelSet = new Set(state.deletedCatalogIds || []);
+    const defaultStaff = getDefaultStaffCredentials();
     const payload = {
         updatedAt: Date.now(),
-        updatedBy: state.profile?.name || (state.isAdmin ? 'Admin JAARS' : 'Pengguna / Pelanggan'),
-        isAdmin: Boolean(state.isAdmin),
+        updatedBy: isFullAdmin() ? (state.profile?.name || 'Admin JAARS') : (isStaffUser() ? 'Staf Kasir JAARS' : 'Pengguna / Pelanggan'),
+        isAdmin: isFullAdmin(),
         profile: state.profile,
         services: state.services,
         catalog: (state.catalog || []).filter(p => p && p.id && !catDelSet.has(p.id)),
@@ -675,6 +732,8 @@ async function syncToCloud(triggerLabel = 'Konfigurasi', extraPayload = {}) {
         loyaltyClearedVehicles: state.loyaltyClearedVehicles || [],
         adminEmail: state.adminEmail || DEFAULT_ADMIN.email,
         adminPassword: state.adminPassword || DEFAULT_ADMIN.password,
+        staffEmail: state.staffEmail || defaultStaff.email,
+        staffPassword: state.staffPassword || defaultStaff.password,
         ...extraPayload
     };
 
@@ -853,13 +912,16 @@ function generateSyncSharePayload() {
         return copy;
     });
 
+    const defaultStaff = getDefaultStaffCredentials();
     const payload = {
         updatedAt: Date.now(),
         profile: state.profile,
         services: state.services,
         catalog: lightweightCatalog,
         adminEmail: state.adminEmail || DEFAULT_ADMIN.email,
-        adminPassword: state.adminPassword || DEFAULT_ADMIN.password
+        adminPassword: state.adminPassword || DEFAULT_ADMIN.password,
+        staffEmail: state.staffEmail || defaultStaff.email,
+        staffPassword: state.staffPassword || defaultStaff.password
     };
     const jsonStr = JSON.stringify(payload);
     return btoa(unescape(encodeURIComponent(jsonStr)));
@@ -872,12 +934,20 @@ function generateSyncShareUrl() {
 }
 
 function copySyncShareUrl() {
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Fitur ini khusus untuk Admin penuh.');
+        return;
+    }
     const url = generateSyncShareUrl();
     copyToClipboard(url, 'Link Sinkronisasi Kasir');
     showToast('📋 Link sinkronisasi tersalin! Kirim via WhatsApp ke HP kasir Anda.');
 }
 
 function shareSyncWhatsApp() {
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Fitur ini khusus untuk Admin penuh.');
+        return;
+    }
     const url = generateSyncShareUrl();
     const bengkelName = state.profile?.name || 'Bengkel JAARS';
     const msg = `Halo Kasir *${bengkelName}*,\n\nBerikut link pengaturan tarif, katalog ban & oli, serta profil terbaru bengkel:\n\n🔗 ${url}\n\n*Petunjuk Kasir:*\nCukup klik link di atas di HP atau tablet kasir sekali saja. Seluruh tarif dan produk katalog langsung aktif seketika tanpa perlu login admin! 🚀`;
@@ -886,6 +956,10 @@ function shareSyncWhatsApp() {
 }
 
 function openCloudQrModal() {
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Fitur ini khusus untuk Admin penuh.');
+        return;
+    }
     const url = generateSyncShareUrl();
     const qrImg = document.getElementById('cloud-qr-image');
     if (qrImg) {
@@ -896,6 +970,10 @@ function openCloudQrModal() {
 }
 
 function openCloudSyncModal() {
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Sinkronisasi Cloud khusus untuk akun Admin penuh.');
+        return;
+    }
     renderCloudSyncModalDetails();
     const modal = document.getElementById('modal-cloud-sync');
     if (modal) modal.classList.remove('hidden');
@@ -923,9 +1001,9 @@ function updateCloudSyncIndicator(status, text) {
         badge.textContent = text;
     }
 
-    // Pastikan tombol Cloud Sync di header hanya terlihat saat Admin login
+    // Pastikan tombol Cloud Sync di header hanya terlihat saat Admin penuh login
     if (btnSync) {
-        if (state.isAdmin) {
+        if (isFullAdmin()) {
             btnSync.classList.remove('hidden');
             btnSync.classList.add('flex');
         } else {
@@ -970,6 +1048,11 @@ function saveCustomCloudSyncUrl() {
 }
 
 function downloadUpdatedDefaultData() {
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Fitur ini khusus untuk Admin penuh.');
+        return;
+    }
+    const defaultStaff = getDefaultStaffCredentials();
     const jsContent = `// js/default-data.js
 // Master Data Bengkel JAARS - Diperbarui Otomatis dari Admin
 // Tanggal Update: ${new Date().toLocaleString('id-ID')}
@@ -979,6 +1062,11 @@ const DEFAULT_PROFILE = ${JSON.stringify(state.profile, null, 4)};
 const DEFAULT_ADMIN = {
     email: ${JSON.stringify(state.adminEmail || DEFAULT_ADMIN.email)},
     password: ${JSON.stringify(state.adminPassword || DEFAULT_ADMIN.password)}
+};
+
+const DEFAULT_STAFF = {
+    email: ${JSON.stringify(state.staffEmail || defaultStaff.email)},
+    password: ${JSON.stringify(state.staffPassword || defaultStaff.password)}
 };
 
 const DEFAULT_CATEGORIES = ${JSON.stringify(state.categories || DEFAULT_CATEGORIES, null, 4)};
@@ -1334,11 +1422,12 @@ function initUI() {
         switchTab('pos');
     });
 
-    // Admin Mode Controls (Email & Password)
+    // Admin & Staff Mode Controls (Email & Password)
     document.getElementById('btn-admin-login')?.addEventListener('click', openAdminLoginModal);
     document.getElementById('btn-admin-logout')?.addEventListener('click', handleAdminLogout);
     document.getElementById('form-admin-login')?.addEventListener('submit', handleAdminLoginSubmit);
     document.getElementById('form-admin-account')?.addEventListener('submit', handleSaveAdminAccount);
+    document.getElementById('form-staff-account')?.addEventListener('submit', handleSaveStaffAccount);
 
     // Password Visibility Toggles
     document.querySelectorAll('.btn-toggle-pwd').forEach(btn => {
@@ -1660,11 +1749,19 @@ function renderProfileForm() {
     const fAdminEmail = document.getElementById('settings-admin-email');
     if (fAdminEmail) fAdminEmail.value = state.adminEmail || DEFAULT_ADMIN.email;
 
+    const defaultStaff = getDefaultStaffCredentials();
+    const fStaffEmail = document.getElementById('settings-staff-email');
+    if (fStaffEmail) fStaffEmail.value = state.staffEmail || defaultStaff.email;
+
     renderShopStatus();
 }
 
 function handleSaveProfile(e) {
     e.preventDefault();
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Hanya Admin penuh yang dapat mengubah profil bengkel.');
+        return;
+    }
     state.profile = {
         ...state.profile,
         name: document.getElementById('settings-name').value.trim() || DEFAULT_PROFILE.name,
@@ -1915,8 +2012,12 @@ function renderShopStatus() {
 }
 
 function toggleShopStatus(source = 'nav') {
-    if (!state.isAdmin) {
-        openAdminLoginModal();
+    if (!isFullAdmin()) {
+        if (isStaffUser()) {
+            showToast('🔒 Akses ditolak: Pengaturan tutup/buka bengkel hanya dapat dilakukan oleh Admin penuh.');
+        } else {
+            openAdminLoginModal();
+        }
         return;
     }
 
@@ -2193,7 +2294,7 @@ function renderCatalogPanel() {
 
     const toolbar = document.getElementById('catalog-admin-toolbar');
     if (toolbar) {
-        if (state.isAdmin) {
+        if (isFullAdmin()) {
             toolbar.classList.remove('hidden');
         } else {
             toolbar.classList.add('hidden');
@@ -2401,13 +2502,13 @@ function renderCatalogProducts() {
                         </button>
                         <button type="button" onclick="event.stopPropagation(); addCatalogItemToCart('${escapeHtml(item.id)}')"
                             class="py-2 px-3 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-xs flex items-center justify-center gap-1 transition-all active:scale-95"
-                            title="${state.isAdmin ? 'Masukkan produk ini ke nota kasir saat ini' : 'Tambahkan produk ini ke form booking pelayanan'}">
-                            <span>${state.isAdmin ? '🛒' : '📅'}</span>
-                            <span class="hidden sm:inline">${state.isAdmin ? 'Kasir' : 'Booking'}</span>
+                            title="${hasKasirAccess() ? 'Masukkan produk ini ke nota kasir saat ini' : 'Tambahkan produk ini ke form booking pelayanan'}">
+                            <span>${hasKasirAccess() ? '🛒' : '📅'}</span>
+                            <span class="hidden sm:inline">${hasKasirAccess() ? 'Kasir' : 'Booking'}</span>
                         </button>
                     </div>
 
-                    ${state.isAdmin ? `
+                    ${isFullAdmin() ? `
                     <div class="flex items-center gap-1.5 pt-1.5 border-t border-slate-200/60">
                         <button type="button" onclick="event.stopPropagation(); openEditCatalogModal('${escapeHtml(item.id)}')"
                             class="flex-1 py-1.5 bg-white hover:bg-blue-50 text-blue-700 font-bold text-[11px] rounded-lg border border-slate-200 transition-all flex items-center justify-center gap-1">
@@ -2519,7 +2620,7 @@ function openCatalogDetailModal(itemId) {
     // Tombol Kasir / Booking
     const btnCart = document.getElementById('detail-btn-cart');
     if (btnCart) {
-        btnCart.innerHTML = state.isAdmin 
+        btnCart.innerHTML = hasKasirAccess() 
             ? '<span>🛒</span> <span>Masukkan ke Kasir (+ Kasir)</span>'
             : '<span>📅</span> <span>Tambah ke Booking Pelayanan</span>';
         btnCart.onclick = () => {
@@ -2531,7 +2632,7 @@ function openCatalogDetailModal(itemId) {
     // Tombol Edit Admin
     const btnEditAdmin = document.getElementById('detail-btn-edit-admin');
     if (btnEditAdmin) {
-        if (state.isAdmin) {
+        if (isFullAdmin()) {
             btnEditAdmin.classList.remove('hidden');
             btnEditAdmin.onclick = () => {
                 closeModal();
@@ -2546,6 +2647,10 @@ function openCatalogDetailModal(itemId) {
 }
 
 function openAddCatalogModal() {
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Kelola katalog khusus akun Admin penuh.');
+        return;
+    }
     state.editingCatalogId = null;
     const title = document.getElementById('modal-catalog-title');
     const form = document.getElementById('form-catalog-item');
@@ -2570,6 +2675,10 @@ function openAddCatalogModal() {
 }
 
 function openEditCatalogModal(id) {
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Kelola katalog khusus akun Admin penuh.');
+        return;
+    }
     const item = state.catalog.find(p => p.id === id);
     if (!item) return;
 
@@ -2671,6 +2780,10 @@ async function handleSaveCatalogItem(e) {
 }
 
 function deleteCatalogItem(id) {
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Hapus produk katalog khusus akun Admin penuh.');
+        return;
+    }
     const item = (state.catalog || []).find(p => p.id === id);
     if (!item) return;
 
@@ -2689,6 +2802,10 @@ function deleteCatalogItem(id) {
 }
 
 function resetDefaultCatalog() {
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Reset katalog khusus akun Admin penuh.');
+        return;
+    }
     if (confirm('PERINGATAN: Semua produk katalog akan dikembalikan ke daftar bawaan default awal. Lanjutkan?')) {
         state.catalog = [ ...DEFAULT_CATALOG ];
         saveCatalog();
@@ -2767,11 +2884,18 @@ window.downloadUpdatedDefaultData = downloadUpdatedDefaultData;
 window.saveCustomCloudSyncUrl = saveCustomCloudSyncUrl;
 window.toggleCloudConfigAdvanced = toggleCloudConfigAdvanced;
 
-// --- ADMIN MODE MANAGER ---
+// --- ADMIN & STAFF MODE MANAGER ---
 function updateAdminUI() {
+    const fullAdmin = isFullAdmin();
+    const staffUser = isStaffUser();
+    const kasirAccess = hasKasirAccess();
+
     const navGroup = document.getElementById('admin-nav-group');
+    const navBtnCatalog = document.getElementById('nav-btn-catalog');
+    const navBtnInfo = document.getElementById('nav-btn-info');
     const btnLogin = document.getElementById('btn-admin-login');
     const barLoggedIn = document.getElementById('admin-logged-in-bar');
+    const roleBadge = document.getElementById('logged-in-role-badge');
     const catalogToolbar = document.getElementById('catalog-admin-toolbar');
     const btnCloudSync = document.getElementById('btn-cloud-sync-status');
     const summaryAdminBadge = document.getElementById('summary-admin-badge');
@@ -2793,25 +2917,89 @@ function updateAdminUI() {
     const discountInput = document.getElementById('discount-value');
     const discountTypeSelect = document.getElementById('discount-type');
 
-    if (state.isAdmin) {
-        if (navGroup) {
+    // 1. Navigasi Menu Atas:
+    // - Admin penuh: Semua 7 menu tampil
+    // - Karyawan Staf: HANYA menu Booking Pelayanan (#nav-btn-pos) yang tampil; menu lain disembunyikan total
+    // - Pengguna publik: 3 menu publik (Booking Pelayanan, Katalog Ban & Oli, Info & Kontak)
+    if (navBtnCatalog) {
+        navBtnCatalog.classList.toggle('hidden', staffUser);
+        if (!staffUser) navBtnCatalog.classList.add('flex');
+        else navBtnCatalog.classList.remove('flex');
+    }
+    if (navBtnInfo) {
+        navBtnInfo.classList.toggle('hidden', staffUser);
+        if (!staffUser) navBtnInfo.classList.add('flex');
+        else navBtnInfo.classList.remove('flex');
+    }
+    if (navGroup) {
+        if (fullAdmin) {
             navGroup.classList.remove('hidden');
             navGroup.classList.add('flex');
+        } else {
+            navGroup.classList.add('hidden');
+            navGroup.classList.remove('flex');
         }
+    }
+
+    // 2. Kontrol Login / Logout & Badge Peran
+    if (kasirAccess) {
         if (btnLogin) btnLogin.classList.add('hidden');
         if (barLoggedIn) {
             barLoggedIn.classList.remove('hidden');
             barLoggedIn.classList.add('flex');
         }
-        if (catalogToolbar) catalogToolbar.classList.remove('hidden');
-        if (btnCloudSync) {
+        if (roleBadge) {
+            if (fullAdmin) {
+                roleBadge.innerHTML = '<span>👑</span><span>Admin</span>';
+                roleBadge.className = 'px-2.5 py-1.5 bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-extrabold rounded-2xl flex items-center gap-1 whitespace-nowrap';
+                roleBadge.title = 'Login sebagai Admin (Akses Penuh Semua Menu)';
+            } else {
+                roleBadge.innerHTML = '<span>👤</span><span>Staf Kasir</span>';
+                roleBadge.className = 'px-2.5 py-1.5 bg-blue-50 border border-blue-200 text-blue-800 text-[11px] font-extrabold rounded-2xl flex items-center gap-1 whitespace-nowrap';
+                roleBadge.title = 'Login sebagai Karyawan Staf (Akses Khusus Booking Pelayanan / Kasir)';
+            }
+        }
+    } else {
+        if (btnLogin) btnLogin.classList.remove('hidden');
+        if (barLoggedIn) {
+            barLoggedIn.classList.add('hidden');
+            barLoggedIn.classList.remove('flex');
+        }
+    }
+
+    // 3. Kontrol Khusus Admin Penuh (disembunyikan untuk Staf & Pengguna publik)
+    if (catalogToolbar) catalogToolbar.classList.toggle('hidden', !fullAdmin);
+    if (btnCloudSync) {
+        if (fullAdmin) {
             btnCloudSync.classList.remove('hidden');
             btnCloudSync.classList.add('flex');
+        } else {
+            btnCloudSync.classList.add('hidden');
+            btnCloudSync.classList.remove('flex');
         }
-        if (summaryAdminBadge) summaryAdminBadge.classList.remove('hidden');
-        if (posHeaderStatusText) posHeaderStatusText.textContent = 'Mode Admin: Kasir & Booking Pelayanan Aktif';
+    }
+    if (summaryAdminBadge) summaryAdminBadge.classList.toggle('hidden', !fullAdmin);
 
-        // Tampilkan Metode Tunai & Bon Khusus Admin
+    const btnAdminEditSocial = document.getElementById('btn-admin-edit-social');
+    const footerAdminEditSocial = document.getElementById('footer-admin-edit-social');
+    if (btnAdminEditSocial) {
+        btnAdminEditSocial.classList.toggle('hidden', !fullAdmin);
+        btnAdminEditSocial.classList.toggle('flex', fullAdmin);
+    }
+    if (footerAdminEditSocial) {
+        footerAdminEditSocial.classList.toggle('hidden', !fullAdmin);
+        footerAdminEditSocial.classList.toggle('inline-flex', fullAdmin);
+    }
+
+    // 4. Kontrol Menu Booking Pelayanan / Kasir POS (Admin Penuh & Karyawan Staf)
+    if (kasirAccess) {
+        if (posHeaderStatusText) {
+            posHeaderStatusText.textContent = fullAdmin
+                ? 'Mode Admin: Kasir & Booking Pelayanan Aktif'
+                : 'Mode Karyawan Staf: Akses Khusus Booking Pelayanan / Kasir';
+        }
+
+        // Tampilkan Metode Tunai & Bon untuk Admin & Staf Kasir
         if (cashWrapper) cashWrapper.classList.remove('hidden');
         if (bonWrapper) bonWrapper.classList.remove('hidden');
         if (paymentGrid) {
@@ -2819,27 +3007,19 @@ function updateAdminUI() {
             paymentGrid.classList.add('grid-cols-4');
         }
         if (paymentModeBadge) {
-            paymentModeBadge.textContent = 'Admin: Semua Metode (Tunai, QRIS, BRI, Bon)';
-            paymentModeBadge.className = 'text-[10px] text-amber-700 font-bold bg-amber-50 px-2 py-0.5 rounded-full';
+            paymentModeBadge.textContent = fullAdmin
+                ? 'Admin: Semua Metode (Tunai, QRIS, BRI, Bon)'
+                : 'Staf Kasir: Semua Metode (Tunai, QRIS, BRI, Bon)';
+            paymentModeBadge.className = fullAdmin
+                ? 'text-[10px] text-amber-700 font-bold bg-amber-50 px-2 py-0.5 rounded-full'
+                : 'text-[10px] text-blue-700 font-bold bg-blue-50 px-2 py-0.5 rounded-full';
         }
 
-        // Tampilkan Fitur Diskon Khusus Kasir Admin
+        // Tampilkan Fitur Diskon Kasir
         if (discountWrapper) discountWrapper.classList.remove('hidden');
         if (discountRow) discountRow.classList.remove('hidden');
 
-        // Tampilkan Tombol Navigasi Edit Akun Sosial Media Khusus Mode Admin
-        const btnAdminEditSocial = document.getElementById('btn-admin-edit-social');
-        const footerAdminEditSocial = document.getElementById('footer-admin-edit-social');
-        if (btnAdminEditSocial) {
-            btnAdminEditSocial.classList.remove('hidden');
-            btnAdminEditSocial.classList.add('flex');
-        }
-        if (footerAdminEditSocial) {
-            footerAdminEditSocial.classList.remove('hidden');
-            footerAdminEditSocial.classList.add('inline-flex');
-        }
-
-        // Tampilkan Tombol Item Bebas / Tambahan Khusus Mode Admin
+        // Tampilkan Tombol Item Bebas / Tambahan
         const btnAddCustomItem = document.getElementById('btn-add-custom-item');
         const wrapperAddCustomItem = document.getElementById('wrapper-add-custom-item');
         if (wrapperAddCustomItem) wrapperAddCustomItem.classList.remove('hidden');
@@ -2851,40 +3031,22 @@ function updateAdminUI() {
         if (navPosIcon) navPosIcon.textContent = '📅';
         if (navPosLabel) navPosLabel.innerHTML = '<span class="hidden md:inline">Booking</span> Pelayanan';
         if (cartPanelTitle) cartPanelTitle.textContent = '🧮 Nota Kasir & Booking';
-        if (cartPanelDesc) cartPanelDesc.textContent = 'Mode kasir admin: input pesanan, diskon kasir, pembayaran tunai/non-tunai & cetak nota';
+        if (cartPanelDesc) {
+            cartPanelDesc.textContent = fullAdmin
+                ? 'Mode kasir admin: input pesanan, diskon kasir, pembayaran tunai/non-tunai & cetak nota'
+                : 'Mode karyawan staf: input pesanan booking pelayanan, diskon kasir, tunai/non-tunai & cetak nota';
+        }
         if (btnCheckoutIcon) btnCheckoutIcon.textContent = '🧾';
         if (btnCheckoutText) btnCheckoutText.textContent = 'Selesaikan & Cetak Struk';
+
+        // Jika Karyawan Staf sedang tidak di tab Booking Pelayanan ('pos'), paksa ke 'pos'
+        if (staffUser && state.activeTab !== 'pos') {
+            switchTab('pos');
+        }
     } else {
-        if (navGroup) {
-            navGroup.classList.add('hidden');
-            navGroup.classList.remove('flex');
-        }
-        if (btnLogin) btnLogin.classList.remove('hidden');
-        if (barLoggedIn) {
-            barLoggedIn.classList.add('hidden');
-            barLoggedIn.classList.remove('flex');
-        }
-        if (catalogToolbar) catalogToolbar.classList.add('hidden');
-        if (btnCloudSync) {
-            btnCloudSync.classList.add('hidden');
-            btnCloudSync.classList.remove('flex');
-        }
-        if (summaryAdminBadge) summaryAdminBadge.classList.add('hidden');
         if (posHeaderStatusText) posHeaderStatusText.textContent = 'Booking Pelayanan Online Bengkel JAARS';
 
-        // Sembunyikan Tombol Edit Akun Sosial Media di Sistem Pengguna/User (Hanya untuk Admin)
-        const btnAdminEditSocial = document.getElementById('btn-admin-edit-social');
-        const footerAdminEditSocial = document.getElementById('footer-admin-edit-social');
-        if (btnAdminEditSocial) {
-            btnAdminEditSocial.classList.add('hidden');
-            btnAdminEditSocial.classList.remove('flex');
-        }
-        if (footerAdminEditSocial) {
-            footerAdminEditSocial.classList.add('hidden');
-            footerAdminEditSocial.classList.remove('inline-flex');
-        }
-
-        // Sembunyikan Tombol Item Bebas / Tambahan di Sistem Pengguna/User (Hanya untuk Admin)
+        // Sembunyikan Tombol Item Bebas / Tambahan di Sistem Pengguna/User
         const btnAddCustomItem = document.getElementById('btn-add-custom-item');
         const wrapperAddCustomItem = document.getElementById('wrapper-add-custom-item');
         if (wrapperAddCustomItem) wrapperAddCustomItem.classList.add('hidden');
@@ -2905,7 +3067,7 @@ function updateAdminUI() {
             paymentModeBadge.className = 'text-[10px] text-blue-600 font-bold bg-blue-50 px-2 py-0.5 rounded-full';
         }
 
-        // Hapus & Sembunyikan Fitur Diskon di Sistem Pengguna/User (Hanya Bisa Dilakukan di Sistem Admin)
+        // Hapus & Sembunyikan Fitur Diskon di Sistem Pengguna/User
         if (discountWrapper) discountWrapper.classList.add('hidden');
         if (discountRow) discountRow.classList.add('hidden');
         state.discountValue = 0;
@@ -2943,31 +3105,85 @@ function updateAdminUI() {
     renderPaymentSections();
     renderCatalogProducts();
     renderPaidServicesSummary();
+    if (typeof updateCartWashLoyaltyIndicator === 'function') updateCartWashLoyaltyIndicator();
     if (typeof updateLoyaltyBadgesAndCounts === 'function') updateLoyaltyBadgesAndCounts();
 }
 
-function openAdminLoginModal() {
-    const modal = document.getElementById('modal-admin-login');
+function selectLoginAccountType(role = 'admin') {
+    const isStaffTab = (role === 'staff');
+    const btnAdmin = document.getElementById('login-role-btn-admin');
+    const btnStaff = document.getElementById('login-role-btn-staff');
+    const hintBox = document.getElementById('login-role-hint');
     const emailInput = document.getElementById('admin-email-input');
     const passwordInput = document.getElementById('admin-password-input');
+    const submitBtn = document.getElementById('btn-submit-admin-login');
     const errorMsg = document.getElementById('admin-login-error');
 
-    if (!modal) return;
-    if (emailInput) {
-        emailInput.value = state.adminEmail || DEFAULT_ADMIN.email;
+    const defaultStaff = getDefaultStaffCredentials();
+
+    if (btnAdmin && btnStaff) {
+        if (isStaffTab) {
+            btnStaff.className = 'py-2 px-2.5 rounded-xl text-xs font-extrabold bg-emerald-600 text-white shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer';
+            btnAdmin.className = 'py-2 px-2.5 rounded-xl text-xs font-bold text-slate-600 hover:bg-white/70 transition-all flex items-center justify-center gap-1.5 cursor-pointer';
+        } else {
+            btnAdmin.className = 'py-2 px-2.5 rounded-xl text-xs font-extrabold bg-blue-600 text-white shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer';
+            btnStaff.className = 'py-2 px-2.5 rounded-xl text-xs font-bold text-slate-600 hover:bg-white/70 transition-all flex items-center justify-center gap-1.5 cursor-pointer';
+        }
     }
+
+    if (hintBox) {
+        if (isStaffTab) {
+            hintBox.className = 'text-[11px] text-emerald-950 bg-emerald-50/90 border border-emerald-200 rounded-xl px-3 py-2 leading-relaxed';
+            hintBox.innerHTML = '<strong>👤 Akses Karyawan Staf:</strong> Hanya dapat mengakses menu <strong>Booking Pelayanan / Kasir</strong> (Tunai, QRIS, BRI, Bon, Diskon, Item Bebas & Cetak Struk). Menu lain terkunci.';
+        } else {
+            hintBox.className = 'text-[11px] text-blue-900 bg-blue-50/80 border border-blue-200/80 rounded-xl px-3 py-2 leading-relaxed';
+            hintBox.innerHTML = '<strong>👑 Akses Admin Penuh:</strong> Dapat mengakses semua menu (Booking/Kasir, Katalog, Info, Ringkasan Pembayaran, Kelola Tarif, Laporan & Profil).';
+        }
+    }
+
+    if (emailInput) {
+        emailInput.value = isStaffTab
+            ? (state.staffEmail || defaultStaff.email)
+            : (state.adminEmail || DEFAULT_ADMIN.email);
+        emailInput.placeholder = isStaffTab ? defaultStaff.email : DEFAULT_ADMIN.email;
+    }
+
+    if (submitBtn) {
+        if (isStaffTab) {
+            submitBtn.className = 'w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs rounded-xl shadow-md transition-all active:scale-98 cursor-pointer';
+            submitBtn.textContent = '👤 Masuk sebagai Karyawan Staf';
+        } else {
+            submitBtn.className = 'w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs rounded-xl shadow-md transition-all active:scale-98 cursor-pointer';
+            submitBtn.textContent = '🔐 Masuk sebagai Admin';
+        }
+    }
+
+    if (errorMsg) errorMsg.classList.add('hidden');
     if (passwordInput) {
         passwordInput.value = '';
+        passwordInput.focus();
     }
+}
+window.selectLoginAccountType = selectLoginAccountType;
+
+function openAdminLoginModal() {
+    const modal = document.getElementById('modal-admin-login');
+    const passwordInput = document.getElementById('admin-password-input');
+    const errorMsg = document.getElementById('admin-login-error');
+    const hintAdminEl = document.getElementById('login-hint-admin-email');
+    const hintStaffEl = document.getElementById('login-hint-staff-email');
+
+    if (!modal) return;
+    const defaultStaff = getDefaultStaffCredentials();
+    if (hintAdminEl) hintAdminEl.textContent = state.adminEmail || DEFAULT_ADMIN.email;
+    if (hintStaffEl) hintStaffEl.textContent = state.staffEmail || defaultStaff.email;
+
+    selectLoginAccountType('admin');
     if (errorMsg) errorMsg.classList.add('hidden');
 
     modal.classList.remove('hidden');
     setTimeout(() => {
-        if (emailInput && !emailInput.value) {
-            emailInput.focus();
-        } else if (passwordInput) {
-            passwordInput.focus();
-        }
+        if (passwordInput) passwordInput.focus();
     }, 150);
 }
 
@@ -2980,20 +3196,35 @@ function handleAdminLoginSubmit(e) {
     const enteredEmail = (emailInput?.value || '').toLowerCase().trim();
     const enteredPassword = (passwordInput?.value || '').trim();
 
-    const expectedEmail = (state.adminEmail || DEFAULT_ADMIN.email).toLowerCase().trim();
-    const expectedPassword = state.adminPassword || DEFAULT_ADMIN.password;
+    const expectedAdminEmail = (state.adminEmail || DEFAULT_ADMIN.email).toLowerCase().trim();
+    const expectedAdminPassword = state.adminPassword || DEFAULT_ADMIN.password;
 
-    if (enteredEmail === expectedEmail && enteredPassword === expectedPassword) {
+    const defaultStaff = getDefaultStaffCredentials();
+    const expectedStaffEmail = (state.staffEmail || defaultStaff.email).toLowerCase().trim();
+    const expectedStaffPassword = state.staffPassword || defaultStaff.password;
+
+    if (enteredEmail === expectedAdminEmail && enteredPassword === expectedAdminPassword) {
         state.isAdmin = true;
+        state.userRole = 'admin';
         sessionStorage.setItem('bengkel_is_admin', 'true');
+        sessionStorage.setItem('bengkel_user_role', 'admin');
         closeModal();
         updateAdminUI();
         switchTab('summary');
-        showToast('Login berhasil! Selamat datang Admin.');
+        showToast('👑 Login berhasil! Selamat datang Admin (Akses Penuh).');
+    } else if (enteredEmail === expectedStaffEmail && enteredPassword === expectedStaffPassword) {
+        state.isAdmin = true;
+        state.userRole = 'staff';
+        sessionStorage.setItem('bengkel_is_admin', 'true');
+        sessionStorage.setItem('bengkel_user_role', 'staff');
+        closeModal();
+        updateAdminUI();
+        switchTab('pos');
+        showToast('👤 Login berhasil! Masuk sebagai Karyawan Staf (Akses Khusus Booking Pelayanan).');
     } else {
         if (errorMsg) {
             errorMsg.classList.remove('hidden');
-            errorMsg.textContent = '❌ Email atau Password salah! Periksa kembali kredensial Anda.';
+            errorMsg.textContent = '❌ Email atau Password salah! Periksa kembali kredensial Admin atau Karyawan Staf Anda.';
         }
         if (passwordInput) {
             passwordInput.value = '';
@@ -3003,14 +3234,24 @@ function handleAdminLoginSubmit(e) {
 }
 
 function handleAdminLogout() {
+    const prevRole = state.userRole;
     state.isAdmin = false;
+    state.userRole = 'guest';
     sessionStorage.removeItem('bengkel_is_admin');
+    sessionStorage.removeItem('bengkel_user_role');
     updateAdminUI();
-    showToast('Telah keluar dari mode Admin. Mode Kasir aktif.');
+    switchTab('pos');
+    showToast(prevRole === 'staff'
+        ? 'Telah keluar dari akun Karyawan Staf. Mode Pengguna publik aktif.'
+        : 'Telah keluar dari mode Admin. Mode Pengguna publik aktif.');
 }
 
 function handleSaveAdminAccount(e) {
     if (e) e.preventDefault();
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Hanya Admin penuh yang dapat mengubah akun Admin.');
+        return;
+    }
     const emailInput = document.getElementById('settings-admin-email');
     const pwdInput = document.getElementById('settings-admin-password');
     const confirmPwdInput = document.getElementById('settings-admin-confirm-password');
@@ -3021,6 +3262,13 @@ function handleSaveAdminAccount(e) {
 
     if (!newEmail || !newEmail.includes('@') || !newEmail.includes('.')) {
         alert('Masukkan format alamat email yang valid!');
+        emailInput?.focus();
+        return;
+    }
+
+    const currentStaffEmail = (state.staffEmail || getDefaultStaffCredentials().email).toLowerCase().trim();
+    if (newEmail === currentStaffEmail) {
+        alert('Alamat email Admin tidak boleh sama dengan alamat email Karyawan Staf!');
         emailInput?.focus();
         return;
     }
@@ -3050,11 +3298,63 @@ function handleSaveAdminAccount(e) {
     showToast('Kredensial email & password admin berhasil diperbarui!');
 }
 
+function handleSaveStaffAccount(e) {
+    if (e) e.preventDefault();
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Hanya Admin penuh yang dapat mengelola akun Karyawan Staf.');
+        return;
+    }
+    const emailInput = document.getElementById('settings-staff-email');
+    const pwdInput = document.getElementById('settings-staff-password');
+    const confirmPwdInput = document.getElementById('settings-staff-confirm-password');
+
+    const newEmail = (emailInput?.value || '').toLowerCase().trim();
+    const newPwd = (pwdInput?.value || '').trim();
+    const confirmPwd = (confirmPwdInput?.value || '').trim();
+
+    if (!newEmail || !newEmail.includes('@') || !newEmail.includes('.')) {
+        alert('Masukkan format alamat email karyawan staf yang valid!');
+        emailInput?.focus();
+        return;
+    }
+
+    const currentAdminEmail = (state.adminEmail || DEFAULT_ADMIN.email).toLowerCase().trim();
+    if (newEmail === currentAdminEmail) {
+        alert('Alamat email Karyawan Staf tidak boleh sama dengan alamat email Admin utama!');
+        emailInput?.focus();
+        return;
+    }
+
+    if (newPwd) {
+        if (newPwd.length < 6) {
+            alert('Password karyawan staf minimal 6 karakter demi keamanan!');
+            pwdInput?.focus();
+            return;
+        }
+        if (newPwd !== confirmPwd) {
+            alert('Konfirmasi password staf tidak cocok dengan password baru!');
+            confirmPwdInput?.focus();
+            return;
+        }
+        state.staffPassword = newPwd;
+        localStorage.setItem('bengkel_staff_password', newPwd);
+    }
+
+    state.staffEmail = newEmail;
+    localStorage.setItem('bengkel_staff_email', newEmail);
+
+    if (pwdInput) pwdInput.value = '';
+    if (confirmPwdInput) confirmPwdInput.value = '';
+
+    triggerAutoSyncToCloud('Akun Karyawan Staf');
+    showToast('👤 Akun email & password Karyawan Staf berhasil diperbarui!');
+}
+
 // --- MODAL & HANDLER EDIT SOSIAL MEDIA (KHUSUS MODE ADMIN) ---
 function openEditSocialModal() {
-    if (!state.isAdmin) {
-        showToast('Akses ditolak: Menu ini khusus untuk Mode Admin!', 'error');
-        if (typeof openAdminLoginModal === 'function') openAdminLoginModal();
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Menu ini khusus untuk akun Admin penuh!');
+        if (!hasKasirAccess() && typeof openAdminLoginModal === 'function') openAdminLoginModal();
         return;
     }
     const modal = document.getElementById('modal-edit-social');
@@ -3079,8 +3379,8 @@ window.openEditSocialModal = openEditSocialModal;
 
 function handleQuickSaveSocial(e) {
     if (e && e.preventDefault) e.preventDefault();
-    if (!state.isAdmin) {
-        showToast('Akses ditolak: Hanya admin yang dapat mengubah akun sosial media!', 'error');
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Hanya Admin penuh yang dapat mengubah akun sosial media!');
         return;
     }
 
@@ -3110,8 +3410,14 @@ window.handleQuickSaveSocial = handleQuickSaveSocial;
 
 // --- TAB SWITCHER ---
 function switchTab(tabId) {
-    // Proteksi: Hanya admin yang boleh membuka menu kelola selain 'pos', 'catalog', dan 'info'
-    if (tabId !== 'pos' && tabId !== 'catalog' && tabId !== 'info' && !state.isAdmin) {
+    // Proteksi Akun Karyawan Staf: HANYA boleh mengakses tab 'pos' (Booking Pelayanan / Kasir)
+    if (isStaffUser() && tabId !== 'pos') {
+        showToast('🔒 Akses dibatasi: Akun Karyawan Staf hanya dapat mengakses menu Booking Pelayanan.');
+        tabId = 'pos';
+    }
+
+    // Proteksi: Hanya Admin penuh yang boleh membuka menu kelola selain 'pos', 'catalog', dan 'info'
+    if (tabId !== 'pos' && tabId !== 'catalog' && tabId !== 'info' && !isFullAdmin()) {
         openAdminLoginModal();
         return;
     }
@@ -3653,6 +3959,10 @@ window.deleteServiceMaster = function(serviceId) {
 
 function handleSaveServiceMaster(e) {
     e.preventDefault();
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Kelola tarif khusus akun Admin penuh.');
+        return;
+    }
     const id = document.getElementById('service-form-id').value;
     const name = document.getElementById('service-form-name').value.trim();
     const categoryId = document.getElementById('service-form-category').value;
@@ -3693,6 +4003,10 @@ function handleSaveServiceMaster(e) {
 }
 
 function resetToDefaultPrices() {
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Reset tarif khusus akun Admin penuh.');
+        return;
+    }
     if (confirm('PERINGATAN: Semua tarif akan dikembalikan ke daftar harga default awal. Lanjutkan?')) {
         state.services = [ ...DEFAULT_SERVICES ];
         saveServices();
@@ -3704,6 +4018,10 @@ function resetToDefaultPrices() {
 
 // --- BACKUP & RESTORE DATA (JSON) ---
 function exportDataJSON() {
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Ekspor cadangan data khusus akun Admin penuh.');
+        return;
+    }
     const backupData = {
         exportedAt: new Date().toISOString(),
         profile: state.profile,
@@ -3711,7 +4029,8 @@ function exportDataJSON() {
         catalog: state.catalog,
         categories: state.categories,
         transactions: state.transactions,
-        adminEmail: state.adminEmail
+        adminEmail: state.adminEmail,
+        staffEmail: state.staffEmail
     };
 
     const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(backupData, null, 2));
@@ -3725,6 +4044,11 @@ function exportDataJSON() {
 }
 
 function importDataJSON(e) {
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Impor data khusus akun Admin penuh.');
+        e.target.value = '';
+        return;
+    }
     const file = e.target.files[0];
     if (!file) return;
 
@@ -3751,6 +4075,10 @@ function importDataJSON(e) {
             if (data.adminEmail) {
                 state.adminEmail = data.adminEmail;
                 localStorage.setItem('bengkel_admin_email', data.adminEmail);
+            }
+            if (data.staffEmail) {
+                state.staffEmail = data.staffEmail.toLowerCase().trim();
+                localStorage.setItem('bengkel_staff_email', state.staffEmail);
             }
             renderAll();
             showToast('Data berhasil diimpor!');
@@ -3813,7 +4141,7 @@ function processCheckout() {
         paymentValidated: isCash ? true : false,
         paymentStatus: isCash ? 'verified' : (isBon ? 'bon' : 'pending'),
         validatedAt: isCash ? new Date().toISOString() : null,
-        validatedBy: isCash ? (state.isAdmin ? 'Kasir Admin' : 'Sistem Kasir') : null
+        validatedBy: isCash ? (isStaffUser() ? 'Staf Kasir' : (isFullAdmin() ? 'Kasir Admin' : 'Sistem Kasir')) : null
     };
 
     // Save transaction
@@ -3849,8 +4177,12 @@ function processCheckout() {
         const washStats = getCustomerWashHistory(transaction.plateNumber || transaction.customerPhone);
         if (washStats.washCount % 7 === 0 && washStats.washCount > 0) {
             setTimeout(() => {
-                if (confirm(`🎉 SELAMAT! Pelanggan dengan Plat Nomor ${transaction.plateNumber || 'ini'} telah mencapai 7 Kunjungan Cuci di JAARS Garage!\n\nApakah Anda ingin menerbitkan & mencetak STRUK BUKTI PENUKARAN CUCI GRATIS sekarang?`)) {
-                    issueFreeWashVoucherForCustomer(transaction.plateNumber || transaction.customerPhone);
+                if (isFullAdmin()) {
+                    if (confirm(`🎉 SELAMAT! Pelanggan dengan Plat Nomor ${transaction.plateNumber || 'ini'} telah mencapai 7 Kunjungan Cuci di JAARS Garage!\n\nApakah Anda ingin menerbitkan & mencetak STRUK BUKTI PENUKARAN CUCI GRATIS sekarang?`)) {
+                        issueFreeWashVoucherForCustomer(transaction.plateNumber || transaction.customerPhone);
+                    }
+                } else if (isStaffUser()) {
+                    showToast(`🎉 Pelanggan Plat ${transaction.plateNumber || 'ini'} telah mencapai 7x Cuci! Informasikan ke Admin untuk penerbitan struk cuci gratis.`);
                 }
             }, 800);
         }
@@ -4294,6 +4626,10 @@ function isTransactionPaymentValidated(tx) {
 }
 
 function toggleTransactionPaymentValidation(txId) {
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Validasi pembayaran khusus akun Admin penuh.');
+        return;
+    }
     const tx = (state.transactions || []).find(t => t.id === txId);
     if (!tx) return;
 
@@ -4318,6 +4654,10 @@ function toggleTransactionPaymentValidation(txId) {
 }
 
 function validateAllPendingPaymentsToday() {
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Validasi pembayaran khusus akun Admin penuh.');
+        return;
+    }
     const now = new Date();
     const isTxToday = (tx) => {
         if (!tx.date) return false;
@@ -5054,29 +5394,32 @@ function updateCartWashLoyaltyIndicator() {
                         <span>🎁</span>
                         <span>Ada Kupon Aktif: <strong class="font-mono">${activeVoucher.code}</strong></span>
                     </div>
+                    ${isFullAdmin() ? `
                     <button type="button" onclick="redeemFreeWashInPOS('${activeVoucher.id}')"
                         class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-lg shadow-xs transition-all active:scale-95 cursor-pointer">
                         Gunakan Kupon di Kasir
-                    </button>
+                    </button>` : `<span class="text-[10px] font-semibold text-emerald-700">Hubungi Admin untuk klaim kupon</span>`}
                 ` : (isEligible ? `
                     <div class="text-[11px] text-amber-900 font-bold flex items-center gap-1">
                         <span>🎉</span>
                         <span>Pelanggan berhak atas 1x Cuci Gratis (Sudah 7x Cuci)!</span>
                     </div>
+                    ${isFullAdmin() ? `
                     <button type="button" onclick="issueFreeWashVoucherForCustomer('${currentPlate || currentPhone}')"
                         class="px-2.5 py-1 bg-cyan-700 hover:bg-cyan-800 text-white text-[11px] font-black rounded-lg shadow-xs transition-all active:scale-95 cursor-pointer">
                         🎟️ Terbitkan Struk Cuci Gratis
-                    </button>
+                    </button>` : `<span class="text-[10px] font-semibold text-amber-800">Informasikan ke Admin untuk penerbitan kupon</span>`}
                 ` : `
                     <div class="text-[10px] text-cyan-800">
                         ${stamps === 6 
                             ? '🔥 Tinggal 1x cuci lagi untuk mendapatkan 1x Cuci Kendaraan GRATIS!' 
                             : `Kumpulkan ${7 - stamps} stamp cuci lagi untuk penukaran Cuci Gratis.`}
                     </div>
+                    ${isFullAdmin() ? `
                     <button type="button" onclick="openLoyaltyWashModal()"
                         class="text-[10px] font-bold text-cyan-700 hover:text-cyan-900 underline cursor-pointer">
                         Lihat Data Loyalitas
-                    </button>
+                    </button>` : ''}
                 `)}
             </div>
         </div>
@@ -5308,6 +5651,10 @@ function deleteVoucherById(voucherId) {
 }
 
 function openLoyaltyWashModal(subTab = 'customers') {
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Pusat Loyalitas Cuci 7x khusus akun Admin penuh.');
+        return;
+    }
     const modal = document.getElementById('modal-loyalty-wash');
     if (!modal) return;
 
@@ -7649,6 +7996,10 @@ window.viewHistoryReceipt = function(txId) {
 };
 
 window.deleteTransaction = function(txId) {
+    if (!isFullAdmin()) {
+        showToast('🔒 Akses ditolak: Menghapus transaksi hanya diperbolehkan untuk akun Admin penuh.');
+        return;
+    }
     if (confirm('Hapus transaksi ini dari riwayat?')) {
         const txToDelete = (state.transactions || []).find(t => t.id === txId || t.invoiceNo === txId);
         const deletedKeys = [txId];
